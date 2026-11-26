@@ -42,6 +42,14 @@ test('面板：她最近在玩哪款、每款进度都能对上账本', () => {
   assert.match(html, /2048（最高 1024）/);
 });
 
+test('面板：她最近在 B 站刷到什么也写一行', () => {
+  const bilibili = { last: { at: T0, videos: [{ title: '第一个视频' }], facts: '刷了 18 分钟，看了 1 个视频', label: '触动' } };
+  const html = renderPanel({ state: initState(T0), memory: createCard(T0), bilibili, now: T0 });
+  assert.match(html, /最近在看/);
+  assert.match(html, /《第一个视频》/);
+  assert.match(html, /刷了 18 分钟/);
+});
+
 test('面板不能自动刷新：表单里有 token，刷新一下输入就没了', () => {
   const html = renderPanel({ state: initState(T0), memory: createCard(T0), now: T0 });
   assert.doesNotMatch(html, /http-equiv="refresh"/);

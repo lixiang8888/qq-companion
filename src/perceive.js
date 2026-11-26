@@ -20,6 +20,8 @@ export const NOVEL_MS = 6 * 3600e3;
 export const THOUGHT_MS = 36 * 3600e3;
 // 游戏这一局比书耐放：打完一局，六小时内都算「刚打完」，可以拿来开头。
 export const GAME_MS = 6 * 3600e3;
+// 刷完 B 站比游戏耐放：刷一场不容易，十二小时内都可以说「我刚刷到」。
+export const BILI_MS = 12 * 3600e3;
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -133,6 +135,14 @@ export function perceive(state = {}) {
   if (gmAt && gm?.facts && now - gmAt <= GAME_MS && gmAt !== seen.gameAt) {
     seen.gameAt = gmAt;
     add('game', `你刚玩完一局《${clip(gm.title || gm.game, 20)}》：${clip(gm.facts, 80)}${gm.label ? `，${gm.label}` : ''}`);
+  }
+
+  // 她自己刷的 B 站：也是她自己的生活，不是他给的话题。
+  const bl = state.bilibili?.last;
+  const blAt = num(bl?.at);
+  if (blAt && bl?.facts && now - blAt <= BILI_MS && blAt !== seen.biliAt) {
+    seen.biliAt = blAt;
+    add('bilibili', `你刚刷完 B 站：${clip(bl.facts, 120)}${bl.label ? `，${bl.label}` : ''}`);
   }
 
   return { events: events.slice(0, MAX_EVENTS), seen };

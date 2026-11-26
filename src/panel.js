@@ -15,6 +15,7 @@ import { screenLine } from './screen.js';
 import { weatherLine } from './weather.js';
 import { driveLine, isOpen } from './intent.js';
 import { libraryLines } from './games/records.js';
+import { biliLine } from './bilibili/records.js';
 
 export function escapeHtml(value) {
   return String(value ?? '')
@@ -41,7 +42,7 @@ function section(title, body) {
 /**
  * @param {{state: object, memory: object, gateway: string, session: object, persona: string, config: object, now: number}} o
  */
-export function renderPanel({ state, memory, recalls = [], gateway = 'unknown', session = {}, history = [], checks = [], persona = '', config = {}, life = null, diaries = [], budget = null, alive = null, insights = null, impulses = null, qzone = null, proactive = null, weather = null, facts = null, screen = null, stickers = null, behavior = null, perception = null, novel = null, game = null, intents = null, rhythm = null, drives = null, now = Date.now() } = {}) {
+export function renderPanel({ state, memory, recalls = [], gateway = 'unknown', session = {}, history = [], checks = [], persona = '', config = {}, life = null, diaries = [], budget = null, alive = null, insights = null, impulses = null, qzone = null, proactive = null, weather = null, facts = null, screen = null, stickers = null, behavior = null, perception = null, novel = null, game = null, bilibili = null, intents = null, rhythm = null, drives = null, now = Date.now() } = {}) {
   const cfg = config || {};
   const conn = cfg.onebot || {};
   const screenText = !cfg.screen?.enabled
@@ -71,6 +72,9 @@ export function renderPanel({ state, memory, recalls = [], gateway = 'unknown', 
   const gameText = gl?.game
     ? ` · 最近玩《${gl.title || gl.game}》${gl.facts ? `：${gl.facts}` : ''}${gameLib ? ` · 玩过：${gameLib}` : ''}`
     : (gameLib ? ` · 玩过：${gameLib}` : '');
+  // 她最近在 B 站刷到什么：跟游戏一样，是「她自己的生活」那一栏里的一行。
+  const bl = biliLine(bilibili, now);
+  const biliText = bl?.text ? ` · ${bl.text}` : '';
   const stickerGrid = stickerItems.length
     ? `<div class="stickers">${stickerItems.map((s) => `<div class="sticker">
       <img src="${escapeHtml(s.url)}" alt="" loading="lazy">
@@ -297,7 +301,7 @@ ${section('记忆', `<p>共 ${mem.total} 条（清晰 ${mem.vivid || 0} / 清楚
 ${section('最近想起', recalls.length    ? `<ul>${recalls.map((r) => `<li><span class="tag">${escapeHtml(new Date(r.at).toLocaleTimeString())}</span>「${escapeHtml(r.query)}」→ ${r.picks.length ? r.picks.map((t) => escapeHtml(t)).join('、') : '<span class="dim">没想起什么</span>'}</li>`).join('')}</ul>`
     : '<p class="dim">还没有聊过</p>')}
 ${section('最近对话', chatText)}
-${section('运行', `<p>网关：${escapeHtml(gateway)} · 会话 ${session.size ?? 0} 条（最近 ${session.keepHours ?? 0} 小时内的原话一句不压）· 已压缩 ${session.compactions ?? 0} 次 · 人格 ${escapeHtml(persona || '未设置')}</p><p class="dim">他那边：${escapeHtml(screenText)} · 表情：${escapeHtml(stickerText)}${escapeHtml(shotText)}${escapeHtml(novelText)}${escapeHtml(gameText)}</p>${session.lastError ? `<p class="dim">${session.lastError.resolvedAt ? `上次压缩失败（已恢复，${escapeHtml(new Date(session.lastError.resolvedAt).toLocaleTimeString())} 压成功过一次）` : '上次压缩失败'}：${escapeHtml(session.lastError.message)}</p>` : ''}`)}
+${section('运行', `<p>网关：${escapeHtml(gateway)} · 会话 ${session.size ?? 0} 条（最近 ${session.keepHours ?? 0} 小时内的原话一句不压）· 已压缩 ${session.compactions ?? 0} 次 · 人格 ${escapeHtml(persona || '未设置')}</p><p class="dim">他那边：${escapeHtml(screenText)} · 表情：${escapeHtml(stickerText)}${escapeHtml(shotText)}${escapeHtml(novelText)}${escapeHtml(gameText)}${escapeHtml(biliText)}</p>${session.lastError ? `<p class="dim">${session.lastError.resolvedAt ? `上次压缩失败（已恢复，${escapeHtml(new Date(session.lastError.resolvedAt).toLocaleTimeString())} 压成功过一次）` : '上次压缩失败'}：${escapeHtml(session.lastError.message)}</p>` : ''}`)}
 ${section('表情', `${stickerGrid}${stickerLastText}${stickers?.note ? `<p class="dim">${escapeHtml(stickers.note)}</p>` : ''}<p class="dim">名字是随便起的，不对就直接改——她只会照着名字挑。</p>`)}
 ${section('钱包', moneyText)}
 ${section('设置', `<form method="post" action="config">

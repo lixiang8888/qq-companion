@@ -1,4 +1,4 @@
-// 她的空闲时间怎么选：看书 vs 打僵尸。只用真事算，不掷骰子。
+// 她的空闲时间怎么选：看书 / 打游戏 / 刷 B 站。只用真事算，不掷骰子。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { choosePastime } from '../src/pastime.js';
@@ -10,6 +10,7 @@ test('只有一样能做就做那一样；都不能做就什么都不做', () =>
   assert.equal(choosePastime({}), 'none');
   assert.equal(choosePastime({ canRead: true }), 'read');
   assert.equal(choosePastime({ canPlay: true }), 'game');
+  assert.equal(choosePastime({ canWatch: true }), 'watch');
 });
 
 test('两边都能做：刚打过游戏就去看书，刚看完书就去打游戏', () => {
@@ -48,4 +49,32 @@ test('输的那局已经过了一天多：这股劲过去了', () => {
     lastReadAt: NOW - 30 * H, lastGameAt: NOW - 26 * H,
     lastGame: { at: NOW - 26 * H, victory: false },
   }), 'read', '一天多以前的败局不该还拽着她');
+});
+
+test('三样都能做：刚刷完 B 站，就换读书（最久没做的那件）', () => {
+  assert.equal(choosePastime({
+    canRead: true, canPlay: true, canWatch: true,
+    lastWatchAt: NOW - H, lastGameAt: NOW - 2 * H, lastReadAt: NOW - 3 * H,
+  }), 'read');
+});
+
+test('三样都能做：她最久没刷 B 站，就刷 B 站', () => {
+  assert.equal(choosePastime({
+    canRead: true, canPlay: true, canWatch: true,
+    lastReadAt: NOW - H, lastGameAt: NOW - 2 * H, lastWatchAt: NOW - 3 * H,
+  }), 'watch');
+});
+
+test('三样都能做：刚玩完游戏、B 站也很久没刷，去刷 B 站', () => {
+  assert.equal(choosePastime({
+    canRead: true, canPlay: true, canWatch: true,
+    lastGameAt: NOW - H, lastReadAt: NOW - 2 * H, lastWatchAt: NOW - 3 * H,
+  }), 'watch');
+});
+
+test('刷 B 站关着 / 这轮不能刷：还是原来的读书打游戏', () => {
+  assert.equal(choosePastime({
+    canRead: true, canPlay: true, canWatch: false,
+    lastGameAt: NOW - H, lastReadAt: NOW - 2 * H, lastWatchAt: NOW - 3 * H,
+  }), 'read');
 });

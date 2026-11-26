@@ -29,6 +29,9 @@ DSH 插件：**只服务一个人的 QQ 私聊陪伴体**。
 - **她自己的游戏**：不是嘴上说在玩——无头浏览器里真跑开源小游戏（植物大战僵尸复刻 / 2048 / 推箱子 / 点灯）。
   她自己挑一款、真读棋盘或画面、真落子；局后感想必须引到这一局真发生过的事。没有结构化接口的（点灯）
   走看屏兜底：她只报「玩了多久、动了几下、她当时看到什么」——引不出来就不许编
+- **她自己的 B 站**：真浏览器、真播放——她自己刷首页推荐（偶尔搜索）、挑一个视频、静音真播、每 20 秒截一帧
+  拼成一张图看画面，读弹幕和热评；看完想说就说一句，允许发弹幕/评论（每天有额度、每条留记录、失败不假装）。
+  账号用专用浏览器目录扫码登录一次，之后不用再登
 
 **人格与记忆的完整架构（四层时间尺度、记忆卡判定链、每轮注入顺序、被否决的方案）：
 [docs/architecture.md](docs/architecture.md)**
@@ -147,6 +150,21 @@ token 那一格留空表示「不改」。
       "maxDecisions": 40,
       "stepMs": 1500
     }
+  },
+  // 她自己的 B 站：真浏览器刷首页/搜索、真播放、抽帧看画面、读弹幕热评；可发弹幕/评论（有额度）。
+  // 账号登录一次放在 <数据目录>/browser/bilibili-profile，删了要重新扫码。
+  "bilibili": {
+    "enabled": false,        // 默认关：要开浏览器、要花调用
+    "edgePath": "",          // 留空自动找 Edge/Chrome
+    "headless": true,        // 兜底可改 false 看头（可见窗口）
+    "maxPerDay": 3,          // 一天最多刷几次
+    "maxMinutes": 60,        // 一场最多多少分钟
+    "videosPerSession": 10,  // 一场最多看几个视频
+    "maxWatchSeconds": 480,  // 单个视频最多看多久（8 分钟）
+    "frameEverySec": 20,     // 每 20 秒截一帧
+    "maxFrames": 9,          // 拼图最多几帧
+    "danmakuPerDay": 10,     // 一天最多发几条弹幕
+    "commentPerDay": 5       // 一天最多发几条评论
   }
 }
 ```
@@ -157,6 +175,17 @@ token 那一格留空表示「不改」。
 
 人格卡：`plugins-data/qq-companion/personas/<名字>.md`，默认写入一份「小鲸鱼」私聊版。
 改完下一轮生效，不用重启。
+
+### 让她刷 B 站（一次性登录）
+
+她的 B 站登录态放在自己的浏览器目录里（`<数据目录>/browser/bilibili-profile`），不碰你日常用的 Edge：
+
+1. 在仓库目录里跑 `node tools/bili-login.mjs`，会弹出一个可见的 Edge 窗口；
+2. 用手机扫码（或输账号密码）登录你的 B 站号；脚本检测到登录成功会自动关窗口；
+3. `config.json` 里把 `bilibili.enabled` 改成 `true`，重启 DSH；
+4. 面板里点「让她刷 B 站」（`?bilitest=1`），或等她空闲（他安静 ≥30 分钟、心情够、今天没刷满）自己开。
+
+登录过期了：日志和面板会提示，重新跑一次 `node tools/bili-login.mjs` 即可。账号密码不要写进配置。
 
 ## 装好之后先自检
 
@@ -187,10 +216,12 @@ node scripts/preflight.mjs --online    # 真连一次 OneBot（只 get_login_inf
   weather.json         外面的天气（半小时一次，实测值）
   facts.json           她查过的事 + 来源（一天内算新鲜）
   game.json            她玩过哪款、每款进度、最近几局的真实战绩
+  bilibili.json        她刷过什么、发过什么弹幕/评论（真实记录）
   video-debug.json     最近一次看视频的结果（几帧、失败原因）
   transcript-2026-11.jsonl  聊天原文归档（按月一个文件，只追加）
   diary/*.md           她自己写的日记
   personas/*.md        人格卡
+  browser/bilibili-profile/  她专用浏览器的登录态（删了要重新扫码；别提交、别拷给别人）
 ```
 
 ## 面板接口

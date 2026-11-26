@@ -70,6 +70,9 @@ import { pickGame } from './games/pick.js';
 import { gameLine as gameRecordLine, migrateRecords, noteSession } from './games/records.js';
 import { runStructuredSession } from './games/turnbased.js';
 import { VISION_DEFAULTS, runVisionSession } from './games/vision.js';
+import { BILI_DEFAULTS, runBilibiliSession } from './bilibili/session.js';
+import { biliLine as biliRecordLine, createBiliRecords, noteSend as noteBiliSend, noteSession as noteBiliSession, shouldWatch, todayCounts as biliTodayCounts } from './bilibili/records.js';
+import { biliProfileDir } from './bilibili/profile.js';
 import { choosePastime } from './pastime.js';
 
 export const name = 'qq-companion';
@@ -198,6 +201,9 @@ const DEFAULT_CONFIG = {
   // enabled 默认关：要开浏览器、要花调用，也给不想让她玩的人一个开关。
   // stepMs 是 PvZ 的「每个决定之间让游戏跑多久」；别的游戏用自己的节奏（见 src/games/）。
   game: { enabled: false, edgePath: '', stepMs: 8000, maxDecisions: 160, maxMinutes: 30, maxPerDay: 1, vision: { ...VISION_DEFAULTS } },
+  // 她自己的 B 站：真浏览器、真播放，账号登录一次放在专用浏览器目录里。
+  // enabled 默认关；次数/时长/弹幕评论额度都在 BILI_DEFAULTS 里给默认值。
+  bilibili: { enabled: false, edgePath: '', headless: true, ...BILI_DEFAULTS },
   // 聊天原文归档（按月一个 jsonl）：压缩之后能翻回原话的唯一地方。
   transcript: { enabled: true },
 };
@@ -218,7 +224,7 @@ export function apply(ctx, config = {}) {
   }
 }
 
-export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, log = console, autoStart = true, fetchImpl = globalThis.fetch, spawnImpl = spawn, mergeWindowMs = DEFAULT_WINDOW_MS, later = (fn, ms) => setTimeout(fn, ms), clear = (h) => clearTimeout(h), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), screenReader = readScreen, maxPerceptionRecords = MAX_RECORDS, browserFactory = createBrowser, gameCatalog = null, drivers = DRIVERS, assetsDir = join(HERE, '..', 'assets', 'games') } = {}) {
+export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, log = console, autoStart = true, fetchImpl = globalThis.fetch, spawnImpl = spawn, mergeWindowMs = DEFAULT_WINDOW_MS, later = (fn, ms) => setTimeout(fn, ms), clear = (h) => clearTimeout(h), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), screenReader = readScreen, maxPerceptionRecords = MAX_RECORDS, browserFactory = createBrowser, gameCatalog = null, drivers = DRIVERS, assetsDir = join(HERE, '..', 'assets', 'games'), biliRunner = runBilibiliSession } = {}) {
   if (!ctx || typeof ctx !== 'object') throw new Error('缺少 DSH 上下文（apply(ctx) 没拿到 ctx）');
   mkdirSync(dataDir, { recursive: true });
   const configFile = join(dataDir, 'config.json');
@@ -249,6 +255,10 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   const gameStore = createJsonStore(join(dataDir, 'game.json'), { defaults: () => ({}), log: (m) => log.warn?.(m) });
   const readGameState = () => migrateRecords(gameStore.load());
   const saveGameState = (next) => { gameStore.save(next); return next; };
+  // 她刷 B 站的账：真看了哪些、真发了什么。读取时补默认形状，旧文件不炸。
+  const biliStore = createJsonStore(join(dataDir, 'bilibili.json'), { defaults: () => ({}), log: (m) => log.warn?.(m) });
+  const readBiliState = () => ({ ...createBiliRecords(), ...(biliStore.load() || {}) });
+  const saveBiliState = (next) => { biliStore.save(next); return next; };
   // 她「上次醒着」的时间戳：一路写下去，下次开机才知道中间空了多久。
   const aliveStore = createJsonStore(join(dataDir, 'alive.json'), { defaults: () => ({}), log: (m) => log.warn?.(m) });
   // 空间：上次发了什么、为什么发、评论看到哪儿了。
@@ -900,6 +910,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       blk('novel', mind.text, mind.at, mind.ttl),
       // 她自己的游戏：上一局打到哪、最好成绩。跟书一样有自己的有效期，过期就不许说「最近在打」。
       (() => { const g = gameRecordLine(readGameState(), t); return blk('game', g.text, g.at, g.ttl); })(),
+      // 她自己的 B 站：最近刷到什么。也是真事，过期就不许说「我刚看了」。
+      (() => { const b = biliRecordLine(readBiliState(), t); return blk('bilibili', b?.text || '', b?.at || t, 48 * 3600e3); })(),
     ], { now: t });
   }
 
@@ -1607,6 +1619,172 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     return readGameState();
   }
 
+  // ---- 她自己的 B 站：真浏览器、真播放 ----
+  //
+  // 登录一次放在专用浏览器目录里（删了就要重新扫码）；这里负责：该不该刷、起浏览器、
+  // 跑一场、把真记录写成反应和账。她说「我刚刷到一个视频」是真的，材料来自这一场。
+  let watchingBili = false;
+  let biliSkipUntil = 0;
+  const biliEnabled = () => config.bilibili?.enabled === true;
+
+  /** 刷 B 站时问她的话。人格语气由这里拼，不进聊天历史。 */
+  async function askBili({ instructions = '', user = '', maxTokens = 200 } = {}) {
+    return String(await complete({
+      system: `${personaCore()}\n\n${instructions}`.trim(),
+      messages: [{ role: 'user', text: String(user || '') }],
+      maxTokens,
+    }) || '');
+  }
+
+  /** 看抽帧拼图：跟收图看视频同一条凭据；没有凭据就不看画面，会话照跑。 */
+  async function seeBili({ dataUrl, prompt }) {
+    const key = await visionKey();
+    if (!key) throw new Error('没有看图凭据');
+    const r = await describeImage({ dataUrl, prompt, key, fetchImpl, timeoutMs: 60000, maxTokens: 900 });
+    if (!r?.ok) throw new Error(r?.reason || '看图失败');
+    return String(r.text || '');
+  }
+
+  /**
+   * 刷一场。浏览器一定会关；专用登录目录保留。
+   * 反应跟游戏同一套锚点规矩：引不出这一场真实记录，就不推情绪。
+   */
+  async function runBilibili(t0) {
+    let state = readBiliState();
+    const cfg = { ...BILI_DEFAULTS, ...(config.bilibili || {}) };
+    const bin = String(config.bilibili?.edgePath || '') || findBrowser();
+    if (!bin) { log.warn?.('B 站：没找到可用的浏览器（Edge/Chrome），这次不刷'); return state; }
+    const day = dayKeyOf(t0);
+    const browser = browserFactory({
+      bin, log, now, sleep,
+      headless: config.bilibili?.headless !== false,
+      profileDir: biliProfileDir(dataDir),
+      extraFlags: ['--autoplay-policy=no-user-gesture-required'],
+    });
+    let result = null;
+    try {
+      result = await biliRunner({
+        browser,
+        ask: askBili,
+        see: seeBili,
+        state,
+        day,
+        cfg,
+        moodWord: (() => {
+          const m = companion.snapshot().mood.v;
+          return m >= 0.7 ? '心情不错' : m >= 0.4 ? '心情平常' : '心情有点低';
+        })(),
+        recentTitles: (state.recent || [])
+          .flatMap((r) => (r.videos || []).map((v) => v.title))
+          .slice(0, 5),
+        now, sleep, log,
+      });
+    } catch (e) {
+      log.warn?.(`刷 B 站出错：${e.message}`);
+    } finally {
+      try { await browser.close(); } catch (e) { log.warn?.(`关 B 站浏览器出错：${e.message}`); }
+    }
+    if (result?.reason === 'not-logged-in') {
+      biliSkipUntil = t0 + 6 * 3600e3;
+      log.warn?.('B 站没登录：先不刷了。在仓库里跑一次 `node tools/bili-login.mjs` 扫码登录');
+    }
+    if (!result?.facts) return state;
+
+    const t = Number(result.at) || now();
+    const looks = Array.isArray(result.observations) ? result.observations : [];
+    const material = [
+      `【这一场】${result.facts}`,
+      looks.length ? `她当时看到的画面：${looks.map((x) => String(x).slice(0, 120)).join('；')}` : '',
+    ].filter(Boolean).join('\n');
+    let text = '';
+    const aff = settle(store.load(), t);
+    const moodWord = aff.mood.v >= 0.7 ? '心情不错' : aff.mood.v >= 0.4 ? '心情平常' : '心情有点低';
+    try {
+      text = String(await complete({
+        system: [
+          personaCore(),
+          '',
+          '你刚自己刷了一会儿 B 站。写两三句你自己的反应，总共不超过 80 字，按这个顺序：',
+          '1) 先用「」引这一场里的一个具体东西——视频标题、UP、你看到的画面、弹幕或热评里的原话（记录在下面，引里面的字）；',
+          '2) 再说这让你怎么想；',
+          '3) 最后才是你此刻的滋味。',
+          '别写成影评，别总结视频内容，别写旁白。引不出记录里的东西就别硬编。',
+          '',
+          '最后单独一行写：`[看:标签 强度]`',
+          '标签从 爽/触动/酸/闷/尬/烦/无感 里选一个；强度 1(轻) 2(中) 3(重)。哪怕是「无感」也要写这一行。',
+          '',
+          SHARE_PROMPT_LINE,
+        ].join('\n'),
+        messages: [{ role: 'user', text: `${material}\n\n你现在的状态：${moodWord}` }],
+        maxTokens: 800,
+      }) || '').trim();
+    } catch (e) {
+      log.warn?.(`刷 B 站后的反应没写出来（${e.message}）`);
+    }
+    const said = parseShare(text);
+    text = said.text;
+    const reaction = text
+      ? parseGameReaction(text, material, { tag: '看' })
+      : { thought: '', label: '', intensity: 0, anchor: '', anchored: false };
+    const emo = gameEmotion(reaction);
+    if (emo) store.save(pushEmotion(aff, emo, t));
+    // 强感触进记忆：跟游戏一个口径、同一个热度上限。
+    if (reaction.anchored && (reaction.intensity === 3 || (['爽', '触动', '酸'].includes(reaction.label) && reaction.intensity >= 2))) {
+      memoryStore.save(remember(memoryStore.load(), `刷 B 站：${result.facts}，你记住的是「${reaction.anchor}」`, {
+        now: t, source: 'seen', heat: Math.min(0.5, reaction.intensity / 4), mood: aff.emotion,
+      }));
+    }
+    let next = noteBiliSession(state, {
+      at: t, day,
+      minutes: result.minutes, videos: result.videos, frames: result.frames,
+      sends: (result.sends || []).filter((s) => s.ok).length,
+      facts: result.facts, label: reaction.label, intensity: reaction.intensity, anchor: reaction.anchor,
+      thought: reaction.thought, quit: result.quit,
+    });
+    for (const send of result.sends || []) next = noteBiliSend(next, send);
+    saveBiliState(next);
+    // 这场里她真想跟他说一句：记成没被说出口的事（不写就没有）。
+    if (said.share) {
+      noteIntent(makeLoop({
+        kind: 'tell', about: 'bilibili', text: said.share,
+        source: `bilibili:${result.at}`,
+        anchor: reaction.anchor, label: 'B站',
+        weight: Math.min(1, 0.45 + 0.2 * (Number(reaction.intensity) || 0)),
+        now: t,
+      }));
+    }
+    log.info?.(`刷 B 站：${result.facts.replace(/\n/g, ' · ')}${reaction.label ? ` · ${reaction.label}` : ' · 无感'}${emo ? `（情绪 +${emo.intensity.toFixed(2)}）` : ''}`);
+    return next;
+  }
+
+  /** 她该不该自己刷一会 B 站。闸门全是真事：他安静多久、今天刷了几次、心情、登录有没有过期。 */
+  async function playBilibiliIfBored() {
+    const cfg = { ...BILI_DEFAULTS, ...(config.bilibili || {}) };
+    if (!biliEnabled() || watchingBili) return readBiliState();
+    const t = now();
+    if (biliSkipUntil && t < biliSkipUntil) return readBiliState();
+    if (rhythmOn() && rhythmStore.load().state !== 'awake') return readBiliState();
+    const st = readBiliState();
+    const day = dayKeyOf(t);
+    const counts = biliTodayCounts(st, day);
+    const hist = session.snapshot().history;
+    const lastUserAt = [...hist].reverse().find((m) => m.role === 'user')?.at || 0;
+    if (!shouldWatch({
+      now: t, lastUserAt,
+      lastWatchAt: Number(st.last?.at) || 0,
+      sessionsToday: counts.sessions,
+      mood: companion.snapshot().mood.v,
+      maxPerDay: Math.max(1, Number(cfg.maxPerDay) || 1),
+    })) return st;
+    if (!(String(config.bilibili?.edgePath || '') || findBrowser())) {
+      log.warn?.('B 站：没找到可用的浏览器（Edge/Chrome），这次不刷');
+      return st;
+    }
+    watchingBili = true;
+    try { await runBilibili(t); } catch (e) { log.warn?.(`她刷 B 站出错：${e.message}`); } finally { watchingBili = false; }
+    return readBiliState();
+  }
+
   /**
    * 她自己的时间：看书还是玩游戏。同一次心跳只做一件——
    * 以前是两条独立任务，能撞在同一分钟里（一边看小说一边打游戏）。
@@ -1614,10 +1792,11 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
    */
   let choosingPastime = false;
   async function pastimeIfBored() {
-    if (reading || playingGame || choosingPastime) return 'busy';
+    if (reading || playingGame || watchingBili || choosingPastime) return 'busy';
     const t = now();
     const nv = novelStore.load();
     const gs = readGameState();
+    const bs = readBiliState();
     const hist = session.snapshot().history;
     const lastUserAt = [...hist].reverse().find((m) => m.role === 'user')?.at || 0;
     const mood = companion.snapshot().mood.v;
@@ -1631,11 +1810,23 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         maxPerDay: Math.max(1, Number(config.game?.maxPerDay) || 1),
       })
       && Boolean(String(config.game?.edgePath || '') || findBrowser());
+    // B 站跟游戏一样：今天次数没满、心情够、浏览器在、上次登录没被判过期。
+    const biliCfg = { ...BILI_DEFAULTS, ...(config.bilibili || {}) };
+    const biliCounts = biliTodayCounts(bs, day);
+    const canWatch = biliEnabled()
+      && (!biliSkipUntil || t >= biliSkipUntil)
+      && Boolean(String(config.bilibili?.edgePath || '') || findBrowser())
+      && shouldWatch({
+        now: t, lastUserAt, lastWatchAt: Number(bs.last?.at) || 0,
+        sessionsToday: biliCounts.sessions, mood,
+        maxPerDay: Math.max(1, Number(biliCfg.maxPerDay) || 1),
+      });
     const pick = choosePastime({
-      canRead, canPlay,
+      canRead, canPlay, canWatch,
       bookAttitude: Number(nv.books?.[nv.bookUrl]?.attitude) || 0,
       lastReadAt: Number(nv.at) || 0,
       lastGameAt: Number(gs.last?.at) || 0,
+      lastWatchAt: Number(bs.last?.at) || 0,
       lastGame: gs.last || null,
       now: t,
     });
@@ -1652,6 +1843,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           await playGameIfBored();
           return 'game';
         }
+      } else if (pick === 'watch') {
+        await playBilibiliIfBored();
       } else {
         await playGameIfBored();
       }
@@ -1708,7 +1901,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
    *
    * 以前这是两条独立通道：可能一边看书一边打游戏；也可能"该找他了"和"该看书了"
    * 同时发生、两条都跑。现在只有一个决定，一次只占一段时间。
-   * 返回实际发生的事：'poke'|'shake'（叫他）| 'read' | 'game' | 'talk'（真发了）
+   * 返回实际发生的事：'poke'|'shake'（叫他）| 'read' | 'game' | 'watch'（刷 B 站）| 'talk'（真发了）
    * | 'think'（想了但没说）| 'none' | 'busy'。
    */
   async function decideIntent() {
@@ -1716,7 +1909,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 玩着游戏也照样会担心他。
     const nudged = await nudgeIfUrgent(now());
     if (nudged) return nudged;
-    if (reading || playingGame || choosingPastime) return 'busy';
+    if (reading || playingGame || watchingBili || choosingPastime) return 'busy';
     // 她说去睡了/去忙了：是真的不在——不主动开口，也不看书打游戏。他发消息会把她叫醒。
     if (rhythmOn() && rhythmStore.load().state !== 'awake') return 'none';
     const cfg = { ...PROACTIVE_DEFAULTS, ...(config.proactive || {}) };
@@ -2000,6 +2193,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       novel: novelStore.load(),
       // 她打的游戏：也是「外面真的变了的事」，可以拿来开头。
       game: readGameState(),
+      // 她刷的 B 站：跟游戏一样，是她自己的生活，不是他给的话题。
+      bilibili: readBiliState(),
       seen: state.seen,
     });
     const idle = g.active
@@ -2987,6 +3182,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         perception: statsOf(perceptionStore.load()),
         novel: novelStore.load(),
         game: readGameState(),
+        bilibili: readBiliState(),
         // 她心里还没完成的事 + 她此刻在不在（睡/忙）+ 六股劲儿里最冲的。
         intents: intentStore.load(),
         rhythm: rhythmStore.load(),
@@ -3026,8 +3222,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const renMd5 = q.get('ren');
       const renAs = String(q.get('as') ?? '').trim().slice(0, MAX_NAME);
       const sendSt = q.get('sendst');
+      const biliTest = q.get('bilitest');
       let panelNote = '';
-      if ((at || pinId || forgetId || restoreId || unsupersedeId || qzDelete || qzTest || qzCheck || sendImg || renMd5 || sendSt) && !sameSiteOnly(req)) {
+      if ((at || pinId || forgetId || restoreId || unsupersedeId || qzDelete || qzTest || qzCheck || sendImg || renMd5 || sendSt || biliTest) && !sameSiteOnly(req)) {
         return '跨站请求被拒绝：面板上的操作只接受本页点击。';
       }
       if (at) {
@@ -3068,6 +3265,11 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       }
       if (qzTest) await evaluatePost({ force: true });
       if (qzCheck) await refreshQzoneComments({ force: true });
+      // 让她现在去刷一会 B 站：不阻塞面板（一场可能几十分钟），结果看日志和 bilibili.json。
+      if (biliTest) {
+        enqueue(() => playBilibiliIfBored());
+        panelNote = '让她刷 B 站去了（看日志 / bilibili.json）';
+      }
       // 发图自检：?sendimg=<网络地址 或 本机路径>。发一张给她自己看看通不通。
       if (sendImg) {
         try {
@@ -3109,6 +3311,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         behavior: snap.behavior,
         novel: snap.novel,
         game: snap.game,
+        bilibili: snap.bilibili,
         intents: snap.intents,
         rhythm: snap.rhythm,
         drives: snap.drives,
@@ -3193,7 +3396,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     log.info?.(`qq-companion：面板 ${panelUrl}`);
   } catch { /* 诊断日志失败不影响启动 */ }
 
-  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load() }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => readNovelIfBored(), think: () => thinkIfBored(), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec) }, game: { state: () => readGameState(), play: () => playGameIfBored(), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
+  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load() }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => readNovelIfBored(), think: () => thinkIfBored(), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec) }, game: { state: () => readGameState(), play: () => playGameIfBored(), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, bilibili: { state: () => readBiliState(), play: () => playBilibiliIfBored(), line: () => biliRecordLine(readBiliState(), now()) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
 }
 
 function loadConfig(file, log) {

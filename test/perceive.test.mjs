@@ -124,6 +124,17 @@ test('游戏：她刚玩完一局就报一次，换成真材料（哪款、发�
   assert.deepEqual(kinds(perceive({ now: NOON, game: { last: { at: NOON - 60e3, title: '2048' } } })), []);
 });
 
+test('她自己刷完 B 站：十二小时内算刚刷完，报过不再报', () => {
+  const bilibili = { last: { at: NOON - 5 * 60e3, facts: '刷了 18 分钟，看了《第一个视频》', label: '触动' } };
+  const r = perceive({ now: NOON, bilibili });
+  assert.deepEqual(kinds(r), ['bilibili']);
+  assert.match(r.events[0].text, /刷完 B 站/);
+  assert.match(r.events[0].text, /第一个视频/);
+  assert.match(r.events[0].text, /触动/);
+  assert.deepEqual(kinds(perceive({ now: NOON, bilibili, seen: r.seen })), []);
+  assert.deepEqual(kinds(perceive({ now: NOON, bilibili: { last: { ...bilibili.last, at: NOON - 13 * HOUR } } })), []);
+});
+
 test('事件堆起来也不超过上限：context 里堆九条她会答非所问', () => {
   const t = at(8); // 早上：连天气都算一条，八种全中
   const r = perceive({

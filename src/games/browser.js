@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 
@@ -117,6 +117,34 @@ export function keySpec(name) {
 }
 
 /**
+ * 启动参数：无头游戏用临时 profile；B 站那种要长期登录态的用固定 profileDir。
+ * 纯函数，方便单测——真浏览器行为靠冒烟脚本验证。
+ */
+export function buildLaunchArgs({
+  port = 9300,
+  profileDir = '',
+  headless = true,
+  extraFlags = [],
+  windowSize = '1280,800',
+  url = '',
+} = {}) {
+  const args = [];
+  if (headless) args.push('--headless=new');
+  args.push(
+    '--disable-gpu', '--mute-audio', '--no-first-run',
+    '--no-default-browser-check', '--disable-extensions',
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows', '--force-device-scale-factor=1',
+    `--remote-debugging-port=${port}`,
+  );
+  if (profileDir) args.push(`--user-data-dir=${profileDir}`);
+  args.push(`--window-size=${windowSize}`, '--remote-allow-origins=*');
+  for (const flag of extraFlags) if (flag) args.push(flag);
+  if (url) args.push(url);
+  return args;
+}
+
+/**
  * 开一个无头浏览器。open() 起浏览器并打开页面；close() 一定要调。
  * 所有失败都抛出来，由 host 记日志：她这一次不玩，但下一次还能玩。
  */
@@ -128,12 +156,16 @@ export function createBrowser({
   now = Date.now,
   sleep = sleepDefault,
   port = 9300 + (process.pid % 80),
+  profileDir = '',
+  headless = true,
+  extraFlags = [],
   viewport = { width: 1280, height: 800 },
   openTimeoutMs = 25000,
   WebSocketImpl = globalThis.WebSocket,
 } = {}) {
   let child = null;
-  let profileDir = '';
+  const persistentProfile = String(profileDir || '');
+  let currentProfile = persistentProfile;
   let ws = null;
   let seq = 0;
   let closing = false;
@@ -188,23 +220,21 @@ export function createBrowser({
     try { await send('Page.bringToFront'); } catch { /* 无头模式下偶尔不支持，不影响读状态 */ }
   }
 
-  async function open(entry = '', { ready = '' } = {}) {
-    const srv = await ensureServer();
-    const url = `${srv.url}/${String(entry || 'index.html').replace(/^\/+/, '')}`;
-    if (alive() && ws) { await navigate(url, ready); return; }
-    profileDir = mkdtempSync(join(tmpdir(), 'qqc-game-'));
+  /** 起浏览器并连上它的第一张页面；match 给定时只认 URL 以它开头的 target。 */
+  async function launch(url, { ready = '', match = '' } = {}) {
+    if (persistentProfile) {
+      try { mkdirSync(persistentProfile, { recursive: true }); } catch { /* 已存在 */ }
+      currentProfile = persistentProfile;
+    } else if (!currentProfile) {
+      currentProfile = mkdtempSync(join(tmpdir(), 'qqc-game-'));
+    }
     const exe = bin || findBrowser();
-    if (!exe) throw new Error('找不到可用的浏览器（Edge/Chrome），没法开游戏');
-    child = spawnImpl(exe, [
-      '--headless=new', '--disable-gpu', '--mute-audio', '--no-first-run',
-      '--no-default-browser-check', '--disable-extensions',
-      '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-      '--disable-backgrounding-occluded-windows', '--force-device-scale-factor=1',
-      `--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`,
-      `--window-size=${viewport.width},${viewport.height}`, '--remote-allow-origins=*',
-      url,
-    ], { stdio: 'ignore', windowsHide: true });
-    child.on?.('exit', (code) => { if (!closing && code !== 0) log.warn?.(`游戏浏览器退出了（code ${code}）`); });
+    if (!exe) throw new Error('找不到可用的浏览器（Edge/Chrome）');
+    child = spawnImpl(exe, buildLaunchArgs({
+      port, profileDir: currentProfile, headless, extraFlags,
+      windowSize: `${viewport.width},${viewport.height}`, url,
+    }), { stdio: 'ignore', windowsHide: true });
+    child.on?.('exit', (code) => { if (!closing && code !== 0) log.warn?.(`浏览器退出了（code ${code}）`); });
 
     // 等 DevTools 端口活过来。
     const deadline = now() + openTimeoutMs;
@@ -212,12 +242,12 @@ export function createBrowser({
     while (now() < deadline) {
       try {
         const list = await httpJson('/json/list');
-        target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl && String(t.url).startsWith(srv.url)) || null;
+        target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl && (!match || String(t.url).startsWith(match))) || null;
         if (target) break;
       } catch { /* 端口还没起来，继续等 */ }
       await sleep(200);
     }
-    if (!target?.webSocketDebuggerUrl) throw new Error('游戏页面没起来（CDP 没找到目标）');
+    if (!target?.webSocketDebuggerUrl) throw new Error('页面没起来（CDP 没找到目标）');
 
     ws = new WebSocketImpl(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
@@ -240,6 +270,20 @@ export function createBrowser({
     await waitReady(ready);
     // 刚导航完的页面偶尔收不到输入（无头 Edge 上冒烟见过按键丢）——先把目标提到前台。
     try { await send('Page.bringToFront'); } catch { /* 不支持就算了 */ }
+  }
+
+  async function open(entry = '', { ready = '' } = {}) {
+    const srv = await ensureServer();
+    const url = `${srv.url}/${String(entry || 'index.html').replace(/^\/+/, '')}`;
+    if (alive() && ws) { await navigate(url, ready); return; }
+    await launch(url, { ready, match: srv.url });
+  }
+
+  /** 打开任意网址（B 站用）；不需要本地静态服务。 */
+  async function openUrl(url, { ready = '' } = {}) {
+    if (!url) throw new Error('openUrl 缺网址');
+    if (alive() && ws) { await navigate(url, ready); return; }
+    await launch(url, { ready });
   }
 
   /** 截当前视口，返回 data URL（给看图模型）和尺寸（给点坐标换算）。 */
@@ -269,6 +313,11 @@ export function createBrowser({
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
   }
 
+  /** 当前焦点里插入一段文字（评论框用）。 */
+  async function insertText(text) {
+    await send('Input.insertText', { text: String(text ?? '') });
+  }
+
   async function close() {
     closing = true;
     try { ws?.close(); } catch { /* 已经断了 */ }
@@ -284,14 +333,15 @@ export function createBrowser({
     }
     await sleep(200);
     if (server) { try { await server.close(); } catch { /* 关不掉就算了 */ } server = null; }
-    if (profileDir) {
-      const dir = profileDir;
-      profileDir = '';
+    // 长期登录态的专用目录不能删：删了就要重新扫码。
+    if (currentProfile && !persistentProfile) {
+      const dir = currentProfile;
+      currentProfile = '';
       for (let i = 0; i < 5; i += 1) {
         try { rmSync(dir, { recursive: true, force: true }); break; } catch { await sleep(200); }
       }
     }
   }
 
-  return { open, close, navigate, evaluate, screenshot, click, key, get port() { return port; } };
+  return { open, openUrl, close, navigate, evaluate, screenshot, click, key, insertText, get port() { return port; } };
 }

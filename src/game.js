@@ -217,11 +217,18 @@ const RE_CUT = /\[玩[^\]]*$/;
 /**
  * 局后的反应：感想 + 标签 + 强度 + 锚点。
  * 锚点必须来自这局真实战况（她引了里面的字），锚不上就不推情绪——跟读书同一条规矩。
+ * tag 默认「玩」；看视频用「看」——情绪词表是同一套，她不该因为活动不同有两套情绪。
  */
-export function parseGameReaction(reply, material = '') {
+export function parseGameReaction(reply, material = '', { tag = '玩' } = {}) {
   const raw = String(reply ?? '');
-  const hit = RE_MARK.exec(raw);
-  const thought = raw.replace(RE_ANY, '').replace(RE_CUT, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const t = String(tag || '玩').replace(/[[\]]/g, '').slice(0, 2) || '玩';
+  const mark = t === '玩'
+    ? RE_MARK
+    : new RegExp(`\\[${t}\\s*[:：]\\s*(爽|触动|酸|闷|尬|烦|无感)\\s*([1-3])?\\s*\\]`);
+  const any = t === '玩' ? RE_ANY : new RegExp(`\\[${t}[^\\]]*\\]`, 'g');
+  const cut = t === '玩' ? RE_CUT : new RegExp(`\\[${t}[^\\]]*$`);
+  const hit = mark.exec(raw);
+  const thought = raw.replace(any, '').replace(cut, '').replace(/\s+/g, ' ').trim().slice(0, 120);
   const anchor = anchorOf(thought, material);
   return {
     thought,
