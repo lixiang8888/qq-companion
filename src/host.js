@@ -56,8 +56,8 @@ import { DEFAULTS as PROACTIVE_DEFAULTS, composePokePrompt, notePoked, noteSaidB
 import { DEFAULTS as URGENT_DEFAULTS, noteNudge, shouldNudge } from './urgent.js';
 import { composePokeReply, normalizePoke, parsePokeReaction, pokeFromMessage } from './poke.js';
 import { perceive } from './perceive.js';
-import { BORED_QUIET_MS, createNovel, isBored, mindLine, nextRead, noteRead, noteThought, novelLine, parseBookLookup, parseChapterNote, parseReaction, planRead, PREFERRED_SOURCE, reactionEmotion, READ_MAX_CHARS, recentReactions, READ_SKIP_TRIES, READING_EMOTION_DAY_MAX, REREAD_MIN_ATTITUDE, shouldDrop, updateBook, chapterNotePrompt } from './novel.js';
-import { appendChapter, formatRecall, hasMetaMatch, recentChapters, searchBooks, CHAPTER_KEEP as NOVEL_KEEP } from './novel-archive.js';
+import { BORED_QUIET_MS, createNovel, isBored, mindLine, nextRead, noteRead, noteThought, novelLine, parseBookLookup, parseChapterNote, parseReadReport, parseReaction, planRead, PREFERRED_SOURCE, reactionEmotion, READ_MAX_CHARS, recentReactions, READ_SKIP_TRIES, READING_EMOTION_DAY_MAX, REREAD_MIN_ATTITUDE, shouldDrop, updateBook, chapterNotePrompt } from './novel.js';
+import { dropBook, finishBook, formatLoreRecall, formatRecall, loadLore, lorePromptBlock, recordChapter, recentChapters, searchBooks, searchLore, CHAPTER_KEEP as NOVEL_KEEP } from './novel-archive.js';
 import { fetchWeather, isStale, placeOf, weatherLine } from './weather.js';
 import { SCREEN_TTL, readScreen, sanitize, screenLine } from './screen.js';
 import { canSearch, factLine, latestFact, materialLines, noteSearch, search } from './search.js';
@@ -870,11 +870,15 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         ? named.slice(0, 2)
         : (st.bookUrl ? [{ bookUrl: st.bookUrl, name: String(st.bookName || '') }] : []);
       if (!targets.length) return '';
-      // 只有「书名 / 聊书的词 / 标题或笔记里真出现了他说的词」才翻；闲聊不乱塞。
-      const evidence = named.length > 0 || generic || targets.some((b) => hasMetaMatch(dataDir, b.bookUrl, q));
-      if (!evidence) return '';
-      const hits = searchBooks(dataDir, targets, q, { limit: 2 });
-      return formatRecall(hits);
+      // 只有「书名 / 聊书的词 / 真翻到了内容」才翻；闲聊不乱塞。
+      const chapterHits = searchBooks(dataDir, targets, q, { limit: 1 });
+      const loreHits = targets
+        .flatMap((b) => searchLore(dataDir, b.bookUrl, q, { limit: 2 }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 2);
+      if (!named.length && !generic && !chapterHits.length && !loreHits.length) return '';
+      const recallText = [formatLoreRecall(loreHits), formatRecall(chapterHits)].filter(Boolean).join('\n');
+      return recallText.length > 1000 ? `${recallText.slice(0, 999)}…` : recallText;
     } catch (e) {
       log.warn?.(`翻读书档案出错：${e.message}`);
       return '';
@@ -1228,6 +1232,57 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     }
   }
 
+  function reviewTag(reply, tag, max = 240) {
+    const m = new RegExp(`\\[${tag}\\s*[:：]\\s*([^\\]\\n]{1,${max}})`).exec(String(reply || ''));
+    return m ? m[1].replace(/\s+/g, ' ').trim() : '';
+  }
+
+  /**
+   * 读完一本 / 弃书时写一份自己的回顾：只基于大事件线、人物表和最近的真实反应，不编。
+   * 回顾写完原始章节档案就会清掉，所以这是以后聊这本书的唯一依据。
+   */
+  async function bookReview(book, { dropped = false } = {}) {
+    const lore = loadLore(dataDir, book.bookUrl);
+    const arcs = [...(lore.arcs || []), lore.currentArc].filter(Boolean).slice(-12)
+      .map((a) => `· ${a.name}：${a.summary || ''}${a.keyPlot ? `（${a.keyPlot}）` : ''}`).join('\n');
+    const chars = Object.values(lore.characters || {})
+      .sort((a, b) => Number(b.lastIndex) - Number(a.lastIndex)).slice(0, 10)
+      .map((c) => `· ${c.name}${c.identity ? `（${c.identity}）` : ''}${c.traits ? `，${c.traits}` : ''}${c.relation ? `；关系：${c.relation}` : ''}`).join('\n');
+    const feels = (novelStore.load().books?.[book.bookUrl]?.recent || []).slice(0, 8)
+      .map((r) => `· ${r.title}：${r.label}${r.anchor ? `（引「${r.anchor}」）` : ''}${r.thought ? `「${r.thought}」` : ''}`).join('\n');
+    const prompt = [
+      dropped
+        ? `你读《${book.name}》读不下去了，决定弃书。给自己写一份很短的回顾，各占一行：`
+        : `你刚读完《${book.name}》。给自己写一份以后翻看的整书回顾，各占一行：`,
+      '[主线:这本书讲了什么，3 句以内]',
+      '[人物:主要人物最后的处境/变化，2~4 句]',
+      '[伏笔:哪些线收回了、哪些没交代，1~2 句]',
+      dropped ? '[原因:为什么读不下去]' : '[感受:你读这本书的整体感觉，2 句以内]',
+      '只写你读到的；没交代就写「没交代」，读不下去就直说。',
+      '',
+      arcs ? `【大事件线】\n${arcs}` : '【大事件线】（没有记下来）',
+      chars ? `【人物表】\n${chars}` : '',
+      feels ? `【最近几章你的反应】\n${feels}` : '',
+    ].filter(Boolean).join('\n');
+    try {
+      const reply = String(await complete({
+        system: `${personaCore()}\n\n你在给自己写读书回顾。`,
+        messages: [{ role: 'user', text: prompt }],
+        maxTokens: 700,
+      }) || '');
+      const review = {
+        main: reviewTag(reply, '主线'),
+        people: reviewTag(reply, '人物'),
+        threads: reviewTag(reply, '伏笔'),
+        feel: reviewTag(reply, dropped ? '原因' : '感受'),
+      };
+      return (review.main || review.people || review.threads || review.feel) ? review : null;
+    } catch (e) {
+      log.warn?.(`读书回顾没写出来：${e.message}`);
+      return null;
+    }
+  }
+
   /**
    * 她自己去读书：他很久没吭声、心情还行、今天读得不多 → 接上次那本往下读一章。
    * 读完只留一句感想（进 novel.json，注入成一「你自己在看什么」）；
@@ -1278,11 +1333,17 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
 
       const cur = pick.kind === 'continue' ? st : {};
       let plan = planRead(list, cur);
-      // 目录走到末尾了：标「读完」，这一轮不读。下一次心跳再决定重读还是换一本（念旧）。
+      // 目录走到末尾了：先写整书回顾（之后要删原始章节），写完标「读完」，这一轮不读。
       if (plan.wrapped && pick.kind === 'continue') {
+        const review = await bookReview(book);
+        if (!review) {
+          log.warn?.(`《${book.name}》读完了，但回顾没写出来；正文先留着，下次再试`);
+          return novelStore.load();
+        }
+        finishBook(dataDir, book.bookUrl, { at: t, review });
         books = { ...books, [book.bookUrl]: { ...(books[book.bookUrl] || {}), name: book.name, finishedAt: t } };
         novelStore.save({ ...st, books, waitingAt: t });
-        log.info?.(`《${book.name}》读完了${(Number(books[book.bookUrl].attitude) || 0) >= REREAD_MIN_ATTITUDE ? '，这本她还想再看一遍' : ''}`);
+        log.info?.(`《${book.name}》读完了，写了整书回顾，原始章节档案已清${(Number(books[book.bookUrl].attitude) || 0) >= REREAD_MIN_ATTITUDE ? '，这本她还想再看一遍' : ''}`);
         return novelStore.load();
       }
 
@@ -1313,6 +1374,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       // 这本书前几章她自己的反应也带上：同一本书连烦三章，和刚翻开一本，读出来不是一个味道。
       const before = (books[book.bookUrl]?.recent || []).slice(0, 4)
         .map((r) => `· ${r.title} · ${r.label}${r.anchor ? `（看到「${r.anchor}」）` : ''}`).join('\n');
+      // 她读到哪条大事件、人物表、最近几章：喂进去，她才判得出「这章是同一个大事件还是新的」。
+      const loreBlock = lorePromptBlock(dataDir, book.bookUrl);
       let text = '';
       try {
         text = String(await complete({
@@ -1325,8 +1388,13 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
             '3) 最后才是你此刻心里的滋味。',
             '不要复述剧情，不要评价文笔，不要写旁白。引不出原文就别硬编。',
             '',
-            '另外单独一行写这一章的笔记：`[本章:…]`。只写这一章真发生了什么（谁做了什么、结果、留下的钩子），',
-            '不超过 120 字；不评价、不写感想、不写成书评。',
+            '另外按下面格式各写一行（没有的可以不写）：',
+            '`[大事件:名称]`（还在同一条大事件里就沿用上面看到的名字；换新的大事件写 `[大事件:新|名称]`）',
+            '`[本章:这一章发生的小事件，谁做了什么、结果，≤160 字]`',
+            '`[情节:主线推进、伏笔、钩子，≤80 字]`',
+            '`[人物:名字|身份|性格/特征|和主角的关系或这章的变化]`（只写这章出现或有变化的人，可以多行）',
+            '`[事件进展:这条大事件到目前为止一两句话，≤120 字]`',
+            '这些只写事实，不评价、不写感想。',
             '',
             '最后单独一行写：`[读:标签 强度 去留]`',
             '标签从 爽/触动/酸/闷/尬/烦/无感 里选一个；强度 1(轻) 2(中) 3(重)；去留可写 继续/敷衍/想弃，不想写就省掉。',
@@ -1336,14 +1404,14 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           ].join('\n'),
           messages: [{
             role: 'user',
-            text: `《${book.name}》${title ? ` ${title}` : ''}\n\n【正文】\n${ch.text.slice(0, READ_MAX_CHARS)}\n\n你现在的状态：${moodWord}${recent ? `\n刚才的聊天：\n${recent}` : ''}${before ? `\n这本书前几章你的反应：\n${before}` : ''}`,
+            text: `${loreBlock ? `【这本书到目前为止】\n${loreBlock}\n\n` : ''}《${book.name}》${title ? ` ${title}` : ''}\n\n【正文】\n${ch.text.slice(0, READ_MAX_CHARS)}\n\n你现在的状态：${moodWord}${recent ? `\n刚才的聊天：\n${recent}` : ''}${before ? `\n这本书前几章你的反应：\n${before}` : ''}`,
           }],
           // 200 实测会把 `[读:…]` 标记切断（推理模型先吃掉预算）：宁可多给，也不能让她
           // 写完了感想却没留下标签——那是「有感觉但记成无感」。
           // 2026-11-25：后面又加了一行可选的 `[想说:…]`，预算提到 800 并排在最后，
           // 先保标签、再保分享；被截断时解析器把它当没有（不硬编）。
-          // 2026-11-26：再加一行 `[本章:…]` 剧情笔记（聊天要能聊剧情），预算 1000。
-          maxTokens: 1000,
+          // 2026-11-26：再加结构化报告（大事件/本章/人物/情节/事件进展），预算 1400。
+          maxTokens: 1400,
         }) || '').trim();
       } catch (e) {
         log.warn?.(`读后感没写出来：${e.message}`);
@@ -1351,8 +1419,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       }
 
       // 这一章「发生了什么」单独存，和她自己的感想分开：聊天要深入聊剧情。
-      const noted = parseChapterNote(text);
-      text = noted.rest;
+      const report = parseReadReport(text);
+      text = report.rest;
+      const noteText = report.chapter;
       // `[想说:…]` 先剥出来：它不是感想，不该进 parseReaction 的锚点判断。
       const said = parseShare(text);
       text = said.text;
@@ -1373,8 +1442,11 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       let rec = { ...updateBook({ ...(books[book.bookUrl] || {}), name: book.name }, { reaction: trusted, title, now: t }), finishedAt: 0 };
       // 弃书：态度 / 连烦 / 主动想弃，任一到了就真弃，记下她最后那句话。
       if (shouldDrop(rec)) {
-        rec = { ...rec, droppedAt: t, dropReason: String(rec.recent?.[0]?.thought || '') };
-        log.info?.(`弃书：《${book.name}》——${rec.dropReason || '读不下去了'}`);
+        const reason = String(rec.recent?.[0]?.thought || '');
+        const review = await bookReview(book, { dropped: true });
+        dropBook(dataDir, book.bookUrl, { at: t, reason, review });
+        rec = { ...rec, droppedAt: t, dropReason: reason };
+        log.info?.(`弃书：《${book.name}》——${reason || '读不下去了'}${review ? '（写了短回顾，原始章节档案已清）' : '（回顾没写出来，正文先留着）'}`);
       }
       // 强感触进记忆：带热度、带当时的心情。热度封顶 0.6——读书是她自己的事，
       // 不该和他说的话抢记忆权重；但几天后聊到书里那个词，它自己会浮上来。
@@ -1384,11 +1456,16 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         }));
       }
 
-      // 读书档案：真正文 + 这一章发生了什么。聊天时按人名/关键词能翻出来，也能回引原句。
+      // 读书档案：真正文 + 这一章的结构化报告。读完一章就自动更新大事件线/人物表；
+      // 聊天时按人名/关键词能翻出来，也能回引原句。
       try {
-        appendChapter(dataDir, {
+        recordChapter(dataDir, {
           bookUrl: book.bookUrl, name: book.name, index: plan.index, num: plan.num,
-          title, at: t, digest: noted.note, text: ch.text,
+          title, at: t, text: ch.text,
+          digest: noteText, note: noteText,
+          event: report.event, plot: report.plot, arcSummary: report.arcSummary,
+          characters: report.characters,
+          feel: { label: trusted.label, intensity: trusted.intensity, thought: reaction.thought, anchor: reaction.anchor },
         });
       } catch (e) {
         log.warn?.(`读书档案没存上：${e.message}`);
@@ -1398,7 +1475,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         ...noteRead(st, {
           now: t, book, index: plan.index, title, num: plan.num, thought: reaction.thought,
           label: trusted.label, intensity: trusted.intensity, want: trusted.want, anchor: reaction.anchor,
-          note: noted.note,
+          note: noteText,
         }),
         readsDay: day,
         readsToday: readsToday + 1,
@@ -1442,10 +1519,16 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const what = parseBookLookup(spec);
     if (!what) return '（看不懂你要翻哪儿。「目录」或者「第12章」这样写。）';
     if (!st.bookName) return '（你还没在看书，翻不出东西来。）';
-    // 在自己读过的记录里找：不依赖读书后端在线，也不要求知道章号。
+    // 在自己读过的记录里找：不依赖读书后端在线，也不要求知道章号；正文删了还能翻大事件/人物表。
     if (what.kind === 'search') {
-      const hits = searchBooks(dataDir, novelBooks(), what.keyword, { limit: 2 });
-      if (hits.length) return `【你翻自己读过的书】\n${formatRecall(hits)}`;
+      const books = novelBooks();
+      const chapterHits = searchBooks(dataDir, books, what.keyword, { limit: 2 });
+      const loreHits = books
+        .flatMap((b) => searchLore(dataDir, b.bookUrl, what.keyword, { limit: 2 }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 2);
+      const found = [formatLoreRecall(loreHits), formatRecall(chapterHits)].filter(Boolean).join('\n');
+      if (found) return `【你翻自己读过的书】\n${found}`;
       return `（你翻了一遍自己读过的记录，没找到和「${what.keyword}」有关的。记不清就说记不清，别编。）`;
     }
     try {
@@ -1518,20 +1601,27 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         }
         if (body.chars < 200) { skipped += 1; continue; }
         let digest = '';
+        let report = null;
         try {
+          const loreBlock = lorePromptBlock(dataDir, book.bookUrl, { maxChars: 500 });
           const reply = String(await complete({
             system: `${personaCore()}\n\n你在整理自己读书的笔记。`,
-            messages: [{ role: 'user', text: chapterNotePrompt({ bookName: book.name, title: ch.title, text: body.text }) }],
-            maxTokens: 300,
+            messages: [{ role: 'user', text: chapterNotePrompt({ bookName: book.name, title: ch.title, text: body.text, lore: loreBlock }) }],
+            maxTokens: 600,
           }) || '');
-          digest = parseChapterNote(reply).note
-            || reply.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+          report = parseReadReport(reply);
+          digest = report.chapter
+            || reply.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
         } catch (e) {
           log.warn?.(`第 ${ch.index + 1} 章笔记没写出来：${e.message}`);
         }
-        appendChapter(dataDir, {
+        recordChapter(dataDir, {
           bookUrl: book.bookUrl, name: book.name, index: ch.index, num: null,
-          title: ch.title, at: now(), digest, text: body.text,
+          title: ch.title, at: now(),
+          digest, note: digest, text: body.text,
+          event: report?.event || { name: '', isNew: false },
+          plot: report?.plot || '', arcSummary: report?.arcSummary || '',
+          characters: report?.characters || [],
         });
         added += 1;
         await sleep(250);

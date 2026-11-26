@@ -186,16 +186,64 @@ export function parseChapterNote(reply) {
 }
 
 /** 补读书笔记/自读时用：只要这一章的事实，不要感想。 */
-export function chapterNotePrompt({ bookName = '', title = '', text = '' } = {}) {
+export function chapterNotePrompt({ bookName = '', title = '', text = '', lore = '' } = {}) {
   return [
     `《${bookName}》${title ? ` ${title}` : ''}`,
-    '',
+    lore ? `\n【这本书到目前为止】\n${lore}\n` : '',
     '【正文】',
     String(text || '').slice(0, READ_MAX_CHARS),
     '',
-    '用一两句话记下这一章真发生了什么：谁做了什么、结果、留下的钩子。不超过 120 字。',
-    '只写事实，不评价、不写感想。单独一行，格式：[本章:…]',
+    '读完这一章，按下面格式各写一行（没有的可以不写）：',
+    '[大事件:名称]（这章还在同一个大事件里就沿用你现在看到的名字；换新的大事件写 [大事件:新|名称]）',
+    '[本章:这一章发生的小事件，谁做了什么、结果，≤160 字]',
+    '[情节:主线推进、伏笔、钩子，≤80 字]',
+    '[人物:名字|身份|性格/特征|和主角的关系或这章的变化，≤160 字]（只写这章出现或有变化的人，可以多行）',
+    '[事件进展:这条大事件到目前为止一两句话，≤120 字]',
+    '只写事实，不评价、不写感想。',
   ].join('\n');
+}
+
+const RE_BIG = /\[大事件\s*[:：]\s*([^\n\]]{1,80})/;
+const RE_REPORT_CHAPTER = /\[本章\s*[:：]\s*([^\n\]]{1,400})/;
+const RE_PLOT = /\[情节\s*[:：]\s*([^\n\]]{1,200})/;
+const RE_ARC = /\[事件进展\s*[:：]\s*([^\n\]]{1,320})/;
+const RE_CHAR = /\[人物\s*[:：]\s*([^\n\]]{1,240})/g;
+const RE_REPORT_TAGS = /\[(?:大事件|本章|情节|人物|事件进展)[^\]]*\]/g;
+const RE_ANY_OPEN = /\[[^\]]*$/;
+
+/**
+ * 一章的完整报告：大事件（沿用/新开）、本章小事件、情节、人物变化、事件进展。
+ * 感想和 [读:] / [想说:] 留在 rest 里，交给原来的解析器。
+ * @returns {{event:{name:string,isNew:boolean}, chapter:string, plot:string, arcSummary:string,
+ *   characters:Array<{name:string,identity:string,traits:string,relation:string}>, rest:string}}
+ */
+export function parseReadReport(reply) {
+  const raw = String(reply ?? '');
+  const big = RE_BIG.exec(raw);
+  let eventName = big ? big[1].replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+  let isNew = false;
+  if (eventName) {
+    if (/^新事件\s*[|:：]?\s*/.test(eventName)) {
+      isNew = true;
+      eventName = eventName.replace(/^新事件\s*[|:：]?\s*/, '').trim();
+    } else if (/^新\s*[|:：\s]\s*/.test(eventName)) {
+      isNew = true;
+      eventName = eventName.replace(/^新\s*[|:：\s]\s*/, '').trim();
+    }
+  }
+  const chapter = (RE_REPORT_CHAPTER.exec(raw)?.[1] || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const plot = (RE_PLOT.exec(raw)?.[1] || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  const arcSummary = (RE_ARC.exec(raw)?.[1] || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  const characters = [];
+  for (const m of raw.matchAll(RE_CHAR)) {
+    const parts = String(m[1]).split('|').map((x) => x.replace(/\s+/g, ' ').trim());
+    const name = parts[0] || '';
+    if (!name) continue;
+    characters.push({ name, identity: parts[1] || '', traits: parts[2] || '', relation: parts[3] || '' });
+    if (characters.length >= 12) break;
+  }
+  const rest = raw.replace(RE_REPORT_TAGS, '').replace(/\s+/g, ' ').trim().replace(RE_ANY_OPEN, '').trim();
+  return { event: { name: eventName, isNew }, chapter, plot, arcSummary, characters, rest };
 }
 
 function makeClient({ base = DEFAULT_BASE, fetchImpl = globalThis.fetch, timeoutMs = TIMEOUT_MS } = {}) {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendChapter, recentChapters } from '../src/novel-archive.js';
+import { appendChapter, loadLore, recentChapters } from '../src/novel-archive.js';
 import { createHost } from '../src/host.js';
 
 const quiet = { warn() {}, info() {}, error() {} };
@@ -23,9 +23,15 @@ function fakeCtx() {
         calls.push(opts);
         const all = (opts.messages || []).map((m) => (m.content || []).map((c) => c.text || '').join('')).join('\n');
         let text = '嗯';
-        if (/记下这一章/.test(all)) text = '[本章:罗兰用转轮步枪吓住了使者团，留下一句威胁。]';
-        else if (/【正文】/.test(all)) text = '「罗兰」这名字一出，屋里都安静了。[读:触动 2 继续]';
-        else if (/这一回合做什么/.test(all)) text = '[等]';
+        if (/整书回顾/.test(all) && /你刚读完/.test(all)) {
+          text = '[主线:罗兰借雷霆的名头在王都做生意。]\n[人物:罗兰成了王都商人；安娜仍被审判。]\n[伏笔:女巫下落没交代。]\n[感受:这段看得挺爽。]';
+        } else if (/看完一章小说/.test(all)) {
+          text = '[大事件:王都商人]\n[本章:罗兰用雷霆的名字试探商人，商人当场炸锅。]\n[情节:商人开始忌惮雷霆。]\n[人物:罗兰|王子/穿越者|精于算计|这章主动设套]\n[事件进展:罗兰开始借雷霆的名头在王都做生意。]\n「她父亲的名字是雷霆」这名字一出我也有点爽。[读:触动 2 继续]';
+        } else if (/读完这一章|记下这一章|这本书到目前为止/.test(all)) {
+          text = '[大事件:王都商人]\n[本章:罗兰用转轮步枪吓住了使者团，留下一句威胁。]\n[情节:使者团被压住。]\n[人物:罗兰|王子|精于算计|这次带枪见客]';
+        } else if (/【正文】/.test(all)) {
+          text = '「罗兰」这名字一出，屋里都安静了。[读:触动 2 继续]';
+        } else if (/这一回合做什么/.test(all)) text = '[等]';
         yield { type: 'text-delta', index: 0, text };
         yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0 } };
         yield { type: 'finish', reason: { kind: 'done' } };
@@ -60,41 +66,42 @@ function seedNovel(dataDir, { index = 2, withArchive = true } = {}) {
   }
 }
 
-function fakeFetch(calls = []) {
+function fakeFetch(calls = [], chapters = CHAPTERS) {
   return async (url) => {
     calls.push(String(url));
     const path = new URL(url).pathname;
     if (path === '/getBookshelf') {
-      return { ok: true, status: 200, json: async () => ({ data: [{ name: BOOK.name, bookUrl: BOOK.bookUrl, totalChapterNum: 3, durChapterIndex: 2, originName: '玄幻阁' }] }) };
+      return { ok: true, status: 200, json: async () => ({ data: [{ name: BOOK.name, bookUrl: BOOK.bookUrl, totalChapterNum: chapters.length, durChapterIndex: 2, originName: '玄幻阁' }] }) };
     }
     if (path === '/getChapterList') {
-      return { ok: true, status: 200, json: async () => ({ data: CHAPTERS.map((c) => ({ index: c.index, title: c.title })) }) };
+      return { ok: true, status: 200, json: async () => ({ data: chapters.map((c) => ({ index: c.index, title: c.title })) }) };
     }
     if (path === '/getBookContent') {
-      const body = '　　罗兰走进王都的大厅，商人们正在低声交谈。'.repeat(12);
+      const body = '　　「她父亲的名字是雷霆。」罗兰走进王都的大厅，商人们正在低声交谈。'.repeat(12);
       return { ok: true, status: 200, json: async () => ({ data: body }) };
     }
     return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) };
   };
 }
 
-function setup({ withArchive = true, index = 2 } = {}) {
+function setup({ withArchive = true, index = 2, chapters = CHAPTERS, seed = true } = {}) {
   const dataDir = tmpDir();
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
     enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9' },
     novel: { base: 'http://legado.local', launcher: '' },
   }));
-  seedNovel(dataDir, { index, withArchive });
+  if (seed) seedNovel(dataDir, { index, withArchive });
   const ctx = fakeCtx();
+  let clock = T;
   const host = createHost(ctx, {
     dataDir,
-    now: () => T,
+    now: () => clock,
     log: quiet,
     autoStart: false,
     sleep: async () => {},
-    fetchImpl: fakeFetch(),
+    fetchImpl: fakeFetch([], chapters),
   });
-  return { dataDir, host, ctx };
+  return { dataDir, host, ctx, tick: (ms) => { clock += ms; } };
 }
 
 async function say(host, text) {
@@ -143,6 +150,9 @@ test('回填旧章：从读书后端拉最近 N 章，存正文+剧情笔记；�
   assert.equal(list[1].index, 2);
   assert.match(list[1].digest, /罗兰/);
   assert.ok(list[1].text.includes('罗兰'), '正文也存了');
+  const lore = loadLore(dataDir, BOOK.bookUrl);
+  assert.equal(lore.currentArc?.name, '王都商人', '回填也会自动划出大事件');
+  assert.ok(lore.characters['罗兰'], '回填也更新人物表');
   // 当前正在读的是第 3 章（index 2），补上 lastNote 才能聊这一章
   const st = JSON.parse(await (await import('node:fs/promises')).readFile(join(dataDir, 'novel.json'), 'utf8'));
   assert.match(st.lastNote, /罗兰/);
@@ -154,4 +164,34 @@ test('回填按阅读位置取，不拉整本书末尾（真实书一千多章�
   assert.equal(r.ok, true);
   const list = recentChapters(dataDir, BOOK.bookUrl, 10);
   assert.deepEqual(list.map((c) => c.index), [0, 1], '只回填读到过的位置之前');
+});
+
+test('真正读一章 + 读完整本：结构化报告进档案，回顾写完就删正文', async () => {
+  const { host, dataDir, tick } = setup({ seed: false, chapters: [CHAPTERS[0]] });
+  await say(host, '在吗');
+  tick(40 * 60e3);
+  await host.novel.read();
+
+  const list = recentChapters(dataDir, BOOK.bookUrl, 5);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].digest, '罗兰用雷霆的名字试探商人，商人当场炸锅。');
+  assert.equal(list[0].event, '王都商人');
+  assert.match(list[0].plot, /忌惮/);
+  assert.equal(list[0].characters[0].name, '罗兰');
+  assert.equal(list[0].feel.label, '触动', '这一章的感触和剧情存在一起');
+  const lore = loadLore(dataDir, BOOK.bookUrl);
+  assert.equal(lore.currentArc.name, '王都商人');
+  assert.match(lore.currentArc.summary, /王都做生意/);
+  assert.equal(lore.characters['罗兰'].traits, '精于算计');
+  assert.match(host.novel.state().lastNote, /雷霆/);
+
+  // 再读一次：目录走到末尾 → 写整书回顾 → 原始章节清空，回顾/人物表还在
+  tick(40 * 60e3);
+  await host.novel.read();
+  assert.equal(recentChapters(dataDir, BOOK.bookUrl, 5).length, 0, '读完原始章节档案已经删掉');
+  const after = loadLore(dataDir, BOOK.bookUrl);
+  assert.ok(after.finished);
+  assert.match(after.finished.review.main, /罗兰/);
+  assert.match(after.finished.review.threads, /没交代/);
+  assert.ok(host.novel.state().books[BOOK.bookUrl].finishedAt);
 });

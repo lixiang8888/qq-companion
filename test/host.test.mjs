@@ -346,9 +346,13 @@ test('读书：连着说烦到线就真弃这本书，下一次换另一本', as
   assert.equal(next.bookName, '遮天');
 });
 
-test('读书：目录到末尾就标「读完」，不空转；态度好就从头重读一遍', async () => {
+test('读书：目录到末尾先写整书回顾再标「读完」，不空转；态度好就从头重读一遍', async () => {
   const { host, ctx, tick, dataDir } = novelSetup({
-    replies: ['嗯', '看着「刺进了掌心」这段，挺爽。[读:爽 3 继续]'],
+    replies: [
+      '嗯',
+      '[主线:萧炎从天才跌到落魄，又慢慢爬起来。]\n[人物:萧炎还在挣扎。]\n[伏笔:药老的身份没交代。]\n[感受:读得挺爽。]',
+      '看着「刺进了掌心」这段，挺爽。[读:爽 3 继续]',
+    ],
     chapters: [{ index: 0, title: '第一章 陨落的天才' }, { index: 1, title: '第二章 斗气大陆' }],
     content: () => LONG_BODY,
   });
@@ -363,7 +367,7 @@ test('读书：目录到末尾就标「读完」，不空转；态度好就从�
   const callsBefore = ctx.calls.length;
   const done = await host.novel.read();
   assert.ok(done.books['http://x/1'].finishedAt > 0, '标了读完');
-  assert.equal(ctx.calls.length, callsBefore, '读完了这一轮不读，也不调模型');
+  assert.equal(ctx.calls.length, callsBefore + 1, '读完了只调一次模型写回顾，不再读正文');
 
   // 态度 0.5 ≥ 0.3：念旧，从头重读这本，而不是立刻换
   const again = await host.novel.read();
