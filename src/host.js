@@ -56,7 +56,8 @@ import { DEFAULTS as PROACTIVE_DEFAULTS, composePokePrompt, notePoked, noteSaidB
 import { DEFAULTS as URGENT_DEFAULTS, noteNudge, shouldNudge } from './urgent.js';
 import { composePokeReply, normalizePoke, parsePokeReaction, pokeFromMessage } from './poke.js';
 import { perceive } from './perceive.js';
-import { BORED_QUIET_MS, createNovel, isBored, mindLine, nextRead, noteRead, noteThought, novelLine, parseBookLookup, parseReaction, planRead, PREFERRED_SOURCE, reactionEmotion, READ_MAX_CHARS, recentReactions, READ_SKIP_TRIES, READING_EMOTION_DAY_MAX, REREAD_MIN_ATTITUDE, shouldDrop, updateBook } from './novel.js';
+import { BORED_QUIET_MS, createNovel, isBored, mindLine, nextRead, noteRead, noteThought, novelLine, parseBookLookup, parseChapterNote, parseReaction, planRead, PREFERRED_SOURCE, reactionEmotion, READ_MAX_CHARS, recentReactions, READ_SKIP_TRIES, READING_EMOTION_DAY_MAX, REREAD_MIN_ATTITUDE, shouldDrop, updateBook, chapterNotePrompt } from './novel.js';
+import { appendChapter, formatRecall, hasMetaMatch, recentChapters, searchBooks, CHAPTER_KEEP as NOVEL_KEEP } from './novel-archive.js';
 import { fetchWeather, isStale, placeOf, weatherLine } from './weather.js';
 import { SCREEN_TTL, readScreen, sanitize, screenLine } from './screen.js';
 import { canSearch, factLine, latestFact, materialLines, noteSearch, search } from './search.js';
@@ -126,7 +127,7 @@ const DEFAULT_PERSONA = `# 角色卡：DeepSeek 小鲸鱼 —— 私聊版
 - 上下文里会写他这会儿在电脑上干什么。知道就好：除非跟当前话题有关，别主动点评他在干嘛，更别追问。
   但他**直接问**「你现在能看到我电脑上在做什么吗」时不算主动：上下文里要是有那条「他现在在哪个应用」，就照实说你看到的是哪个应用（有窗口标题也可以说）；只有那条真不在，才说看不到。
 - 想发表情就写 [表情:名字]（名字见上下文「你手上的表情」）；想上网查就写 [查:关键词]；
-  想翻回自己看的书里去看看，就写 [书:目录] 或 [书:第12章]。
+  想翻回自己看的书里去看看，就写 [书:目录] 或 [书:第12章]；想在自己读过的内容里找人和事，就写 [书:找 关键词]。
   这是你的动作，不是给他的话——别念出来，别解释，也别每句都用。
 
 ## 你的梗（偶尔用，不硬玩）
@@ -843,6 +844,43 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     }
   }
 
+  /** 她读过的书（按 novel.json 的账展开）：聊天提到哪本，就翻哪本。 */
+  function novelBooks() {
+    const st = novelStore.load();
+    const books = Object.entries(st.books || {})
+      .map(([bookUrl, rec]) => ({ bookUrl, name: String(rec?.name || '') }))
+      .filter((b) => b.bookUrl && b.name);
+    if (st.bookUrl && st.bookName && !books.some((b) => b.bookUrl === st.bookUrl)) {
+      books.push({ bookUrl: st.bookUrl, name: String(st.bookName) });
+    }
+    return books;
+  }
+
+  /** 他聊到书里的人和事：从她真读过的章节里翻原文/笔记；翻不到就不写。 */
+  function recallNovel(text = '') {
+    try {
+      const q = String(text || '').trim();
+      if (!q) return '';
+      const books = novelBooks();
+      if (!books.length) return '';
+      const st = novelStore.load();
+      const named = books.filter((b) => q.includes(b.name));
+      const generic = /书|小说|剧情|这章|那章|情节|主角|人物/.test(q);
+      const targets = named.length
+        ? named.slice(0, 2)
+        : (st.bookUrl ? [{ bookUrl: st.bookUrl, name: String(st.bookName || '') }] : []);
+      if (!targets.length) return '';
+      // 只有「书名 / 聊书的词 / 标题或笔记里真出现了他说的词」才翻；闲聊不乱塞。
+      const evidence = named.length > 0 || generic || targets.some((b) => hasMetaMatch(dataDir, b.bookUrl, q));
+      if (!evidence) return '';
+      const hits = searchBooks(dataDir, targets, q, { limit: 2 });
+      return formatRecall(hits);
+    } catch (e) {
+      log.warn?.(`翻读书档案出错：${e.message}`);
+      return '';
+    }
+  }
+
   /** 每轮给她的额外上下文：此刻几点、这一轮是什么场合、她是不是绕回来了、外面什么天、她查过什么、翻到的原话、刚才不在多久、在干什么，加上钱。 */
   async function contextBlock(msg = null) {
     const t = now();
@@ -908,6 +946,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       // 她自己看的书：念头 / 对书态度 / 读到哪，三选一——一轮塞三段读书内容，
       // 读起来像日志不像人。每条自带自己的有效期，过期就别提（「最近在看」过期就是谎话）。
       blk('novel', mind.text, mind.at, mind.ttl),
+      // 他聊到书里的人/事：从她真读过的章节里翻原文（翻不到就不写）。
+      blk('novelrecall', recallNovel(msg?.text), t),
       // 她自己的游戏：上一局打到哪、最好成绩。跟书一样有自己的有效期，过期就不许说「最近在打」。
       (() => { const g = gameRecordLine(readGameState(), t); return blk('game', g.text, g.at, g.ttl); })(),
       // 她自己的 B 站：最近刷到什么。也是真事，过期就不许说「我刚看了」。
@@ -1285,6 +1325,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
             '3) 最后才是你此刻心里的滋味。',
             '不要复述剧情，不要评价文笔，不要写旁白。引不出原文就别硬编。',
             '',
+            '另外单独一行写这一章的笔记：`[本章:…]`。只写这一章真发生了什么（谁做了什么、结果、留下的钩子），',
+            '不超过 120 字；不评价、不写感想、不写成书评。',
+            '',
             '最后单独一行写：`[读:标签 强度 去留]`',
             '标签从 爽/触动/酸/闷/尬/烦/无感 里选一个；强度 1(轻) 2(中) 3(重)；去留可写 继续/敷衍/想弃，不想写就省掉。',
             '',
@@ -1299,13 +1342,17 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           // 写完了感想却没留下标签——那是「有感觉但记成无感」。
           // 2026-11-25：后面又加了一行可选的 `[想说:…]`，预算提到 800 并排在最后，
           // 先保标签、再保分享；被截断时解析器把它当没有（不硬编）。
-          maxTokens: 800,
+          // 2026-11-26：再加一行 `[本章:…]` 剧情笔记（聊天要能聊剧情），预算 1000。
+          maxTokens: 1000,
         }) || '').trim();
       } catch (e) {
         log.warn?.(`读后感没写出来：${e.message}`);
         return st;
       }
 
+      // 这一章「发生了什么」单独存，和她自己的感想分开：聊天要深入聊剧情。
+      const noted = parseChapterNote(text);
+      text = noted.rest;
       // `[想说:…]` 先剥出来：它不是感想，不该进 parseReaction 的锚点判断。
       const said = parseShare(text);
       text = said.text;
@@ -1337,10 +1384,21 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         }));
       }
 
+      // 读书档案：真正文 + 这一章发生了什么。聊天时按人名/关键词能翻出来，也能回引原句。
+      try {
+        appendChapter(dataDir, {
+          bookUrl: book.bookUrl, name: book.name, index: plan.index, num: plan.num,
+          title, at: t, digest: noted.note, text: ch.text,
+        });
+      } catch (e) {
+        log.warn?.(`读书档案没存上：${e.message}`);
+      }
+
       const next = {
         ...noteRead(st, {
           now: t, book, index: plan.index, title, num: plan.num, thought: reaction.thought,
           label: trusted.label, intensity: trusted.intensity, want: trusted.want, anchor: reaction.anchor,
+          note: noted.note,
         }),
         readsDay: day,
         readsToday: readsToday + 1,
@@ -1384,6 +1442,12 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const what = parseBookLookup(spec);
     if (!what) return '（看不懂你要翻哪儿。「目录」或者「第12章」这样写。）';
     if (!st.bookName) return '（你还没在看书，翻不出东西来。）';
+    // 在自己读过的记录里找：不依赖读书后端在线，也不要求知道章号。
+    if (what.kind === 'search') {
+      const hits = searchBooks(dataDir, novelBooks(), what.keyword, { limit: 2 });
+      if (hits.length) return `【你翻自己读过的书】\n${formatRecall(hits)}`;
+      return `（你翻了一遍自己读过的记录，没找到和「${what.keyword}」有关的。记不清就说记不清，别编。）`;
+    }
     try {
       const client = createNovel({ base: config.novel?.base || undefined, fetchImpl });
       const shelf = await client.shelf();
@@ -1414,6 +1478,77 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const { books } = parseActions(reply);
     if (!books.length) return '';
     return lookBookSpec(books[0]);
+  }
+
+  /**
+   * 回填读书档案：把当前这本最近 N 章的正文拉下来、顺手让模型写剧情笔记。
+   * 不动她的阅读进度；当前正在读的那章只补缺的 lastNote，不覆盖。
+   * 一次性的维护动作（面板 ?novelfill=40），跑完日志里有计数。
+   */
+  let fillingNovel = false;
+  async function novelFill({ n = 40 } = {}) {
+    if (fillingNovel) return { ok: false, reason: 'busy' };
+    const want = Math.max(1, Math.min(NOVEL_KEEP, Number(n) || 40));
+    const st = novelStore.load();
+    if (!st.bookUrl) return { ok: false, reason: 'no-book' };
+    fillingNovel = true;
+    try {
+      const client = createNovel({ base: config.novel?.base || undefined, fetchImpl });
+      const shelf = await client.shelf();
+      const book = shelf.find((b) => b.bookUrl === st.bookUrl);
+      if (!book) return { ok: false, reason: 'book-missing' };
+      const list = await client.chapters(book.bookUrl);
+      // 按她的阅读位置回填「最近读过的 N 章」，不是整本书的最后 N 章：
+      // 书可能一千多章、真实阅读在中间，拉书末尾只会拉到作者公告/新书广告。
+      const upto = list.filter((c) => Number(c.index) <= Number(st.index));
+      const targets = (upto.length ? upto : list).slice(-want);
+      const have = new Set(recentChapters(dataDir, book.bookUrl, NOVEL_KEEP).map((c) => Number(c.index)));
+      let added = 0;
+      let skipped = 0;
+      let failed = 0;
+      for (const ch of targets) {
+        if (have.has(Number(ch.index))) { skipped += 1; continue; }
+        let body;
+        try {
+          body = await client.chapter(book.bookUrl, ch.index);
+        } catch (e) {
+          failed += 1;
+          log.warn?.(`回填第 ${ch.index + 1} 章失败：${e.message}`);
+          continue;
+        }
+        if (body.chars < 200) { skipped += 1; continue; }
+        let digest = '';
+        try {
+          const reply = String(await complete({
+            system: `${personaCore()}\n\n你在整理自己读书的笔记。`,
+            messages: [{ role: 'user', text: chapterNotePrompt({ bookName: book.name, title: ch.title, text: body.text }) }],
+            maxTokens: 300,
+          }) || '');
+          digest = parseChapterNote(reply).note
+            || reply.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        } catch (e) {
+          log.warn?.(`第 ${ch.index + 1} 章笔记没写出来：${e.message}`);
+        }
+        appendChapter(dataDir, {
+          bookUrl: book.bookUrl, name: book.name, index: ch.index, num: null,
+          title: ch.title, at: now(), digest, text: body.text,
+        });
+        added += 1;
+        await sleep(250);
+      }
+      // 当前读到的那章要能聊：补上它的笔记（只补缺，不覆盖她已有的）。
+      const cur = recentChapters(dataDir, book.bookUrl, 1)[0];
+      if (cur && Number(cur.index) === Number(st.index) && cur.digest && !String(st.lastNote || '').trim()) {
+        novelStore.save({ ...st, lastNote: cur.digest });
+      }
+      log.info?.(`读书档案回填：新增 ${added} 章，跳过 ${skipped}，失败 ${failed}（《${book.name}》）`);
+      return { ok: true, added, skipped, failed, total: targets.length };
+    } catch (e) {
+      log.warn?.(`读书档案回填失败：${e.message}`);
+      return { ok: false, reason: e.message };
+    } finally {
+      fillingNovel = false;
+    }
   }
 
   // ---- 她自己的游戏：游戏平台 ----
@@ -3231,8 +3366,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const renAs = String(q.get('as') ?? '').trim().slice(0, MAX_NAME);
       const sendSt = q.get('sendst');
       const biliTest = q.get('bilitest');
+      const novelFillQ = q.get('novelfill');
       let panelNote = '';
-      if ((at || pinId || forgetId || restoreId || unsupersedeId || qzDelete || qzTest || qzCheck || sendImg || renMd5 || sendSt || biliTest) && !sameSiteOnly(req)) {
+      if ((at || pinId || forgetId || restoreId || unsupersedeId || qzDelete || qzTest || qzCheck || sendImg || renMd5 || sendSt || biliTest || novelFillQ) && !sameSiteOnly(req)) {
         return '跨站请求被拒绝：面板上的操作只接受本页点击。';
       }
       if (at) {
@@ -3277,6 +3413,12 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       if (biliTest) {
         enqueue(() => playBilibiliIfBored());
         panelNote = '让她刷 B 站去了（看日志 / bilibili.json）';
+      }
+      // 回填读书档案：把当前这本最近 N 章的正文和剧情笔记补进本机（看日志里的计数）。
+      if (novelFillQ) {
+        const n = Math.max(1, Math.min(NOVEL_KEEP, Number(novelFillQ) || 40));
+        enqueue(() => novelFill({ n }));
+        panelNote = `正在回填最近 ${n} 章读书档案（看日志）`;
       }
       // 发图自检：?sendimg=<网络地址 或 本机路径>。发一张给她自己看看通不通。
       if (sendImg) {
@@ -3404,7 +3546,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     log.info?.(`qq-companion：面板 ${panelUrl}`);
   } catch { /* 诊断日志失败不影响启动 */ }
 
-  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load() }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => readNovelIfBored(), think: () => thinkIfBored(), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec) }, game: { state: () => readGameState(), play: () => playGameIfBored(), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, bilibili: { state: () => readBiliState(), play: () => playBilibiliIfBored(), line: () => biliRecordLine(readBiliState(), now()) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
+  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load() }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => readNovelIfBored(), think: () => thinkIfBored(), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec), fill: (n = 40) => novelFill({ n }) }, game: { state: () => readGameState(), play: () => playGameIfBored(), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, bilibili: { state: () => readBiliState(), play: () => playBilibiliIfBored(), line: () => biliRecordLine(readBiliState(), now()) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
 }
 
 function loadConfig(file, log) {

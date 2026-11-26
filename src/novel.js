@@ -120,6 +120,12 @@ const RE_ANY = /\[读[^\]]*\]/g;
 // 它不是她的感想，剥掉——留在感想里，注入时就是一段看不懂的垃圾。
 const RE_CUT = /\[读[^\]]*$/;
 
+// 这一章「发生了什么」：跟她自己的感想分开存。README/设计里都要求只写事实、不评价。
+const RE_NOTE = /\[本章\s*[:：]\s*([^\]\n]{1,240})\]/;
+const RE_NOTE_ANY = /\[本章[^\]]*\]/g;
+const RE_NOTE_CUT = /\[本章[^\]]*$/;
+export const CHAPTER_NOTE_MAX = 120;
+
 /** 去掉空白和标点再比：模型引原文时常顺手改标点。 */
 const norm = (s) => String(s ?? '').replace(/[\s\u3000「」『』“”"'.,，。!！?？:：;；…—\-]/g, '');
 
@@ -164,6 +170,32 @@ export function reactionEmotion(reaction) {
   const base = REACTIONS[reaction.label];
   if (!base) return null;
   return { ...base, intensity: INTENSITY[reaction.intensity] ?? INTENSITY[2], label: reaction.label };
+}
+
+/**
+ * 把「这一章发生了什么」从回复里剥出来：`[本章:…]`。
+ * 感想和 [读:] 原样留给 parseReaction；没写就是空，不硬编。
+ * @returns {{note:string, rest:string}}
+ */
+export function parseChapterNote(reply) {
+  const raw = String(reply ?? '');
+  const hit = RE_NOTE.exec(raw);
+  const note = hit ? hit[1].replace(/\s+/g, ' ').trim().slice(0, CHAPTER_NOTE_MAX) : '';
+  const rest = raw.replace(RE_NOTE_ANY, '').replace(RE_NOTE_CUT, '').replace(/\s+/g, ' ').trim();
+  return { note, rest };
+}
+
+/** 补读书笔记/自读时用：只要这一章的事实，不要感想。 */
+export function chapterNotePrompt({ bookName = '', title = '', text = '' } = {}) {
+  return [
+    `《${bookName}》${title ? ` ${title}` : ''}`,
+    '',
+    '【正文】',
+    String(text || '').slice(0, READ_MAX_CHARS),
+    '',
+    '用一两句话记下这一章真发生了什么：谁做了什么、结果、留下的钩子。不超过 120 字。',
+    '只写事实，不评价、不写感想。单独一行，格式：[本章:…]',
+  ].join('\n');
 }
 
 function makeClient({ base = DEFAULT_BASE, fetchImpl = globalThis.fetch, timeoutMs = TIMEOUT_MS } = {}) {
@@ -227,12 +259,17 @@ export const READ_SKIP_TRIES = 3;           // 连续遇到几个占位/坏章�
 export const PREFERRED_SOURCE = '顶点小说';  // 默认源（他定的）。只用来排序/记日志，不写死——三本例外在玄幻阁
 
 /**
- * `[书:…]` 里那句「想看什么」。只认两种：目录，或者第 N 章。
- * @returns {{kind:'toc'}|{kind:'chapter', index:number}|null}
+ * `[书:…]` 里那句「想看什么」。三种：目录、第 N 章、或者在自己读过的记录里找关键词。
+ * @returns {{kind:'toc'}|{kind:'chapter', index:number}|{kind:'search', keyword:string}|null}
  */
 export function parseBookLookup(spec) {
   const s = String(spec ?? '').trim();
   if (!s) return null;
+  const find = /^(?:找|查|搜)\s*[:：]?\s*(.{1,40})$/.exec(s);
+  if (find) {
+    const keyword = find[1].replace(/[「」『』"'“”]/g, '').trim();
+    if (keyword) return { kind: 'search', keyword };
+  }
   if (/目录|章节|更新|最新|到哪|多少章/.test(s)) return { kind: 'toc' };
   const m = /(\d{1,5})/.exec(s);
   if (m) return { kind: 'chapter', index: Math.max(0, Number(m[1]) - 1) };
@@ -259,11 +296,14 @@ export function isBored({ now = 0, lastUserAt = 0, lastReadAt = 0, readsToday = 
  * 看完之后的进度。章号用来躲重复，标题用来躲缺章之后的重读。换书就重新开始算。
  * skipped=true 表示这一章是占位符/坏源（太短），只推进进度、不覆盖上一次的感想与标签。
  */
-export function noteRead(state = {}, { now = 0, book = {}, index = 0, title = '', num = null, thought = '', label = '', intensity = 0, want = '', anchor = '', skipped = false } = {}) {
+export function noteRead(state = {}, { now = 0, book = {}, index = 0, title = '', num = null, thought = '', label = '', intensity = 0, want = '', anchor = '', note = '', skipped = false } = {}) {
   const bookUrl = String(book.bookUrl || state.bookUrl || '');
   const sameBook = bookUrl === String(state.bookUrl || '');
   const keep = sameBook ? [String(title || '').trim(), ...(state.readTitles || [])] : [String(title || '').trim()];
   const pick = (fresh, old) => (skipped ? old : fresh);
+  // 换书时不能把上一本的剧情笔记带过来；跳过一章则保留上一次的。
+  const noteVal = String(note || '').replace(/\s+/g, ' ').trim().slice(0, CHAPTER_NOTE_MAX);
+  const lastNote = skipped ? String(state.lastNote || '') : (noteVal || (sameBook ? String(state.lastNote || '') : ''));
   return {
     bookUrl,
     bookName: String(book.name || state.bookName || ''),
@@ -277,6 +317,7 @@ export function noteRead(state = {}, { now = 0, book = {}, index = 0, title = ''
     intensity: pick(Number.isFinite(Number(intensity)) ? Number(intensity) : 0, Number(state.intensity) || 0),
     want: pick(String(want || ''), String(state.want || '')),
     anchor: pick(String(anchor || ''), String(state.anchor || '')),
+    lastNote,
     skippedChapters: skipped ? (Number(state.skippedChapters) || 0) + 1 : 0,
     at: now,
   };
@@ -294,11 +335,13 @@ export function novelLine(state, now = 0) {
   const when = hours < 1 ? '刚才' : hours < 24 ? `${hours} 小时前` : `${Math.round(hours / 24)} 天前`;
   const where = state.title ? `第 ${Number(state.index) + 1} 章「${state.title}」` : `第 ${Number(state.index) + 1} 章`;
   const thought = String(state.thought || '').trim();
+  // 这一章发生了什么（她读的时候自己记的）：有就带上，聊天才聊得进剧情。
+  const note = String(state.lastNote || '').trim();
   // 只有 40 分钟内的才算「这会儿还带着的滋味」；过了就只剩「当时想的是」。
   const feel = now - at < 40 * 60e3 ? READ_WORD[state.label] : '';
   // 她写感想时常常整句引原文（开头就是「…」）；再套一层就变成「「…」」。
   const said = thought ? `，当时想的是：${thought.startsWith('「') ? thought : `「${thought}」`}` : '';
-  return `你${when}自己在看《${name}》，读到${where}${feel ? `，${feel}` : ''}${said}。`;
+  return `你${when}自己在看《${name}》，读到${where}${feel ? `，${feel}` : ''}${note ? `，这一章：${note}` : ''}${said}。`;
 }
 
 // ---- P2：对一本书的态度会累积，并且有后果（弃书 / 追更 / 重读） ----
