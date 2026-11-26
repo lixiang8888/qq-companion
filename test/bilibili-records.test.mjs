@@ -62,6 +62,13 @@ test('同一天失败两次：记下封禁日，当天不再发', () => {
   assert.equal(st.lastSendFailDay, DAY, '换天不重置上次失败日，但也不会再把新一天封掉');
 });
 
+test('「没核实到」（not-verified）不算两次失败封禁：可能其实发出去了', () => {
+  let st = createBiliRecords();
+  st = noteSend(st, { at: NOW, day: DAY, kind: 'comment', text: 'a', ok: false, reason: 'not-verified' });
+  st = noteSend(st, { at: NOW + 1, day: DAY, kind: 'comment', text: 'b', ok: false, reason: 'not-verified' });
+  assert.equal(st.lastSendFailDay, '');
+});
+
 test('今天的次数：分弹幕/评论/场次', () => {
   let st = noteSession(createBiliRecords(), session());
   st = noteSend(st, { at: NOW, day: DAY, kind: 'danmaku', text: 'a', ok: true });

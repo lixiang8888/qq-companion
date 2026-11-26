@@ -146,14 +146,13 @@ export async function readReplies(browser, { aid, limit = 5, sort = 2 } = {}) {
   }
 }
 
-const PLAY_EXPR = `(() => {
+const PLAY_EXPR = `(async () => {
   const v = document.querySelector('video');
   if (!v) return { ok: false, duration: 0, reason: 'no-video' };
   try {
     v.muted = true;
-    const p = v.play();
-    if (p && p.catch) p.catch(() => {});
-    return { ok: true, duration: Number(v.duration) || 0 };
+    await v.play();
+    return { ok: true, duration: Number(v.duration) || 0, currentTime: Number(v.currentTime) || 0 };
   } catch (e) {
     return { ok: false, duration: 0, reason: String((e && e.message) || e) };
   }

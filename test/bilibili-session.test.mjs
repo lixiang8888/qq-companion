@@ -16,6 +16,7 @@ const CARDS = [
 const VIDEOS = {
   BV1: { title: '第一个视频', up: '甲', duration: 60 },
   BV2: { title: '第二个视频', up: '乙', duration: 30 },
+  BV3: { title: '第三个视频', up: '丙', duration: 30 },
 };
 
 let tinyDataUrl = '';
@@ -26,7 +27,7 @@ async function tinyJpeg() {
   return tinyDataUrl;
 }
 
-function makeBrowser({ loggedIn = true, dmPost = { ok: true, code: 0 } } = {}) {
+function makeBrowser({ loggedIn = true, dmPost = { ok: true, code: 0 }, playOk = true, cards = CARDS, stall = false } = {}) {
   const calls = { nav: [], evals: [], shots: 0 };
   let current = null;
   let cur = 0;
@@ -44,7 +45,7 @@ function makeBrowser({ loggedIn = true, dmPost = { ok: true, code: 0 } } = {}) {
     async evaluate(expr) {
       calls.evals.push(expr);
       if (/web-interface\/nav/.test(expr)) return { isLogin: loggedIn };
-      if (/bili-video-card/.test(expr)) return CARDS;
+      if (/bili-video-card/.test(expr)) return cards;
       if (/__INITIAL_STATE__/.test(expr)) {
         if (!current) return null;
         const v = VIDEOS[current];
@@ -53,9 +54,10 @@ function makeBrowser({ loggedIn = true, dmPost = { ok: true, code: 0 } } = {}) {
       if (/dm\/list\.so/.test(expr)) return '<i><d p="10.0,1,25,0,1,0,a,b">这画面有点东西</d></i>';
       if (/x\/v2\/reply/.test(expr)) return { code: 0, count: 1, replies: [{ member: { uname: '网友' }, like: 3, content: { message: '第一条热评' } }] };
       if (/x\/v2\/dm\/post/.test(expr)) return dmPost;
-      if (/\.play\(\)/.test(expr)) return { ok: true, duration: durationOf() };
+      if (/\.play\(\)/.test(expr)) return playOk ? { ok: true, duration: durationOf() } : { ok: false, duration: 0 };
       if (/currentTime/.test(expr)) {
         const d = durationOf();
+        if (stall) return { currentTime: 0, duration: d, paused: false, ended: false };
         cur = Math.min(d, cur + 30);
         return { currentTime: cur, duration: d, paused: false, ended: cur >= d };
       }
@@ -85,10 +87,10 @@ function deps(over = {}) {
   let clock = T;
   const sleep = async (ms) => { clock += Math.max(1, Number(ms) || 1); };
   return {
-    browser: makeBrowser(over.browser),
+    browser: over.browser === undefined ? makeBrowser() : makeBrowser(over.browser),
     ask: makeAsk(over.pick, over.say),
     see: async () => '画面里是两个人坐在房间里',
-    state: createBiliRecords(),
+    state: over.state || createBiliRecords(),
     day: DAY,
     cfg: { ...cfg, ...(over.cfg || {}) },
     now: () => clock,
@@ -147,10 +149,48 @@ test('她说「不说」就不发，也不扣额度', async () => {
   assert.deepEqual(out.sends, []);
 });
 
-test('场次上限到了就收：不再开新视频', async () => {
-  const out = await runBilibiliSession(deps({ cfg: { maxMinutes: 1 }, extra: {} }));
-  // 时钟每次 sleep 都往前走，视频只有 60 秒，1 分钟内能看完
-  assert.ok(out.videos.length >= 1);
+test('播放没起来：不算看了，也不问她要不要发弹幕/评论', async () => {
+  const ask = makeAsk('1', '[弹幕:不该发的一条]');
+  const out = await runBilibiliSession(deps({ browser: { playOk: false }, extra: { ask } }));
+  assert.deepEqual(out.videos, [], '没播起来不能算「看了」');
+  assert.equal(out.facts, '');
+  assert.deepEqual(out.sends, [], '没看就不该发弹幕');
+  assert.ok(!ask.calls.some((p) => /刚看完一个视频/.test(p.instructions || '')), '不该问她想说什么');
+});
+
+test('一场最多看几个视频：上限到了就收', async () => {
+  const out = await runBilibiliSession(deps({ cfg: { videosPerSession: 1 } }));
+  assert.equal(out.videos.length, 1);
+});
+
+test('播放卡住不动：不空转到整场结束，也不算看了', async () => {
+  const d = deps({ browser: { stall: true }, cfg: { maxMinutes: 1 } });
+  const out = await runBilibiliSession(d);
+  assert.deepEqual(out.videos, [], '进度不动就不能算看了');
+  assert.equal(out.facts, '');
+  const polls = d.browser.calls.evals.filter((e) => /currentTime/.test(e)).length;
+  assert.ok(polls <= 8, `不该空转，实际 ${polls} 次`);
+});
+
+test('本场连续两次发失败：当天不再发', async () => {
+  const cards = [...CARDS, { bvid: 'BV3', title: '第三个视频', up: '丙', durText: '00:30', playsText: '3 万', href: 'https://www.bilibili.com/video/BV3' }];
+  const out = await runBilibiliSession(deps({
+    browser: { cards, dmPost: { ok: false, code: -412, message: '风控' } },
+    say: '[弹幕:好看]',
+    cfg: { videosPerSession: 3 },
+  }));
+  assert.equal(out.videos.length, 3);
+  assert.equal(out.sends.length, 2, '两次失败后当天不再试');
+  assert.ok(out.sends.every((s) => !s.ok));
+});
+
+test('同一支视频以前发过：不在这一场再发同一种', async () => {
+  const state = {
+    ...createBiliRecords(),
+    sends: [{ at: T, day: DAY, kind: 'danmaku', bvid: 'BV1', text: '以前发的', ok: true }],
+  };
+  const out = await runBilibiliSession(deps({ say: '[弹幕:现在发的]', state, cfg: { videosPerSession: 1 } }));
+  assert.deepEqual(out.sends, []);
 });
 
 test('parseSend：只认 [弹幕:…] / [评论:…]，清洗后为空就丢', () => {
@@ -171,4 +211,14 @@ test('factsOf：没有视频就是空；失败会写一句', () => {
   assert.match(facts, /弹幕一/);
   assert.match(facts, /热评一/);
   assert.match(facts, /没发出去/);
+});
+
+test('factsOf：评论是「没确认拉到自己那条」，不能写成「没发出去」', () => {
+  const facts = factsOf({
+    videos: [{ title: 'T', duration: 60, watchedSec: 60, ended: true }],
+    minutes: 3,
+    sends: [{ kind: 'comment', text: '好', ok: false, reason: 'not-verified' }],
+  });
+  assert.match(facts, /没确认/);
+  assert.doesNotMatch(facts, /没发出去/);
 });

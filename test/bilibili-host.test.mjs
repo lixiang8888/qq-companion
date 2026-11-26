@@ -139,6 +139,21 @@ test('一天最多 3 场；满了就不刷', async () => {
   assert.equal(calls.runner.length, 3, '第 4 次不该再刷');
 });
 
+test('facts 为空但真发了东西：账本也要记（不然额度能绕过）', async () => {
+  const runner = async () => ({
+    facts: '', at: T + 1, minutes: 0, videos: [], observations: [],
+    sends: [{ at: T + 1, day: '2026-11-26', kind: 'danmaku', bvid: 'BV1', text: '好', ok: true, code: 0 }],
+    quit: false, reason: 'done',
+  });
+  const { host, tick } = setup({ runner });
+  await say(host);
+  tick(40 * 60e3);
+  const st = await host.bilibili.play();
+  assert.equal(st.last, null, '没形成事实就不算一场');
+  assert.equal(st.sends.length, 1, '真发出去的一条也要落账，否则额度能绕过');
+  assert.equal(st.sends[0].ok, true);
+});
+
 test('他刚说完话：不刷', async () => {
   const { host, calls } = setup();
   await say(host);

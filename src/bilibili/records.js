@@ -65,7 +65,8 @@ export function noteSend(state = {}, entry = {}) {
     reason: String(entry.reason || ''),
   };
   let lastSendFailDay = String(state.lastSendFailDay || '');
-  if (!ok) {
+  // 「没核实到」不算硬失败（可能其实发出去了），不能拿它封一整天。
+  if (!ok && item.reason !== 'not-verified') {
     const fails = (Array.isArray(state.sends) ? state.sends : []).filter((s) => s.day === day && !s.ok).length + 1;
     if (fails >= 2) lastSendFailDay = day;
   }
