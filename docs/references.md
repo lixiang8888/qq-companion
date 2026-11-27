@@ -53,6 +53,11 @@ Schedule、委派、记忆基础设施、可选 B站 MCP。绑 DSH 0.2.0-rc.2，
 | 三通道召回（关键词 / 情绪效价 / 时近）+ RRF 融合 | 待采纳（比我们现在线性加权更稳） |
 | 遗忘 = 抑制不删除，依赖它的推断重算 | 待采纳（和手册“印象不改写”同向） |
 | 粘滞工作/闲聊状态机（进入 6 轮保持） | 参考（私聊场景可简化为「专注/闲聊」两档） |
+| **口是心非**：退让词（没事/随便/算了/你忙吧…17 个）+ 整句 ≤12 字 + 不含求助词 → `hidden` | 待采纳（手册 P0-3，写进 `appraise.js`） |
+| 混合情绪 5 组整词（气笑/哭笑不得/又累又…），输出主+次 | 部分采纳（我们 2 组；补到 5 组成本很低） |
+
+一条反面记录：它把「对方情绪 → 露娜心情」写成**概率表**（`nextMood`，`Math.random()`），
+所以同一事件序列重放两次状态不一致。这个设计我们不跟——`stateHash` 重放是我们测试的根基。
 
 ## dsh-memory-core
 
@@ -192,9 +197,99 @@ Schedule、委派、记忆基础设施、可选 B站 MCP。绑 DSH 0.2.0-rc.2，
 顺带一条选型记录：`dsh-deepmoyu` 是照着「鲸鱼娘」做的，和本项目的人格（DeepSeek 小鲸鱼）**撞身份**，
 就算以后要装也只能二选一。
 
+## 2026-11-27 追加：情绪引擎专项（六个项目读源码，不只是 README）
+
+这一批看的是「情绪怎么被识别、怎么驱动行为」，不是「有没有情绪功能」。
+逐条结论与执行顺序见
+[情绪驱动升级执行手册](superpowers/plans/2026-11-27-emotion-driven-handbook.md)。
+
+### astrobot_plugin_biocore（BioCore / 拟态生物情绪核心）—— 哲学最接近我们的一个
+
+<https://github.com/Johnhmzm/astrbot_plugin_biocore> · AGPL-3.0 · AstrBot 4.16+ / aiocqhttp（也能接 QQ）
+
+**判断：理念全盘认同，实现只抄三处。** 它和我们同一套信仰：情绪是跑在时钟上的状态机，模型永远不许直接写状态，
+注入只影响语气。差别是它把「身体/驱力/代谢」也做了出来。
+
+| 它的做法 | 我们的状态 |
+| --- | --- |
+| L0~L5 分层：**L0 只存连续数值、不认识语言**；只有解释层能拼提示词/解析模型输出 | 已同向（纯函数状态 + `inject.js`） |
+| LLM 只报标签+强度（`e/i/n/x`），数字由代码查表算；再经 `delta_budget`→`feedback_guard` 唯一写入口 | 已同向（读书 `[读:爽 3]` → `REACTIONS` 表）；**待补**：我们的聊天注入没有"写入口"这一层，`pushEmotion` 目前只有调用方自觉 |
+| 回复代谢：每句 `cost=0.015+0.0004×字数`，扣 energy/fatigue/hydration；下一轮自然变短 | **待采纳 P0-1**（我们是永动机） |
+| 稳态：四驱力 vs 设定点 → L_int → 五层需求金字塔 → 6 种行动倾向（engage/rest/seek_social/explore/withdraw/comfort） | P1-5 只取「驱力→主动门槛」，不做金字塔 |
+| 表达意图先行：8 类候选（memory_due/open_loop/repair/gratitude/question/self_life/share_mood/comfort）加权抽一个 | **待采纳 P1-6** |
+| 参数出处四类标签 + 校准目标 T1~T7（先定现象再反推数值，附 PASS/FAIL） | **采纳 P2**：给我们的参数建表 + 写 6 条可测目标 |
+| 自承复杂度的架构图（134 模块：在用 90 / 待接线 32 / 疑似废弃 12、13 对重复） | **不学**：复杂度已经过头，不搬 274 模块 |
+| 放弃词表、改 LLM probe 判语义（`TEXT_INFERENCE_ENABLED=False`） | 不跟（贵、不可重放）；作为 P1 可选项，且只许"LLM 出标签、代码算数字" |
+
+### dsh-mind（33 种心情，dsh-mood 的精简 fork）
+
+<https://github.com/AshenSeeker/dsh-mind> · MIT
+
+**判断：两个具体机制值得抄，词表不抄。** 它的「数值层 / 标签层分离」是把"演员感"治好的关键。
+
+| 它的做法 | 我们的状态 |
+| --- | --- |
+| 标签层：最近 20 分钟谁拿到新分最多，180 分钟没被喂过回落「平静」，稀疏时自动放长窗口 | **待采纳 P0-2**（我们 label 靠强度指数衰减，强情绪会挂两三小时） |
+| 底分全 0、去掉随机扰动、不拿「字数/回合数」当情绪 | 已同向；我们本来就没有随机扰动 |
+| 来源过滤 `isInjected()`：机器拼的壳子（采样标记/skill 内容）不参与心情判定 | **待采纳 P0-4**（我们只剥括号动作） |
+| 真实痛苦信号 `DISTRESS`（22 个多字短语）+ 例外习语（想死我了/想死了这需求）+ 30 分钟强制收起情绪表演 | **待采纳 P0-5**（安全项；我们 grep 过，完全没有） |
+| 词表 305 条但**没有否定处理**（「不开心」命中「开心」） | **不学**：这是退化；我们的否定翻转是 65 项测试钉住的 |
+
+### dsh-memory-persona-affect（海马体/皮层/前额叶/杏仁核/心情）
+
+<https://github.com/LINYT1416/dsh-memory-persona-affect> · MIT
+
+**判断：情绪识别走"评价向量"路线，可参考不可移植。** 它几乎不用情绪词：语用特征→threat→
+6 个评价维度（goal/coping/certainty/relevance/agencyOther/norm）→ 与 15 个情绪原型算余弦，取 top3。
+
+| 它的做法 | 我们的状态 |
+| --- | --- |
+| threat 先减静息地板再算（否则中性话永远带负效价，十轮技术对话就把心情拖垮） | **参考**：写我们词表判据时检查有没有"静息偏置" |
+| 情绪共存：原型相似度 top3，第 2/3 名打 85%/70% 折扣 | 参考（我们现在只有主标签+强度） |
+| 归因不可解释（判成"委屈"说不出是哪句触发的） | 不学：我们要能指回原话/原文，锚点制不能丢 |
+
+### astrobot-plugin-emotionai_pro（好感度驱动）
+
+<https://github.com/foorgange/astrbot-plugin-emotionai_pro> · AstrBot 4.x
+
+**判断：不采用它的识别方式（LLM 直接报 10 个 ±2 增量），只参考两处工程。**
+它把「用户这句 + 她回的那句 + 当前关系数值」一起喂给辅助模型，要模型输出好感/亲密/8 维情绪增量。
+不可复现、贵、且它的兜底就是 13/11/10 个词的词表——说明纯 LLM 判定也不稳。
+
+| 它的做法 | 我们的状态 |
+| --- | --- |
+| 关系阶段四档（初识→深化→承诺→共生）+ 负向三档 + 滞后带过渡保护 | 参考（我们 trust 连续值；阶段名对面板/文案有用） |
+| 好感驱动记忆：好感高记得多、低只记冲突 | 参考（我们的 heat/importance 是另一套，别混） |
+
+### QingyiPersonal（QQ 伴侣平台，工程纪律最强）
+
+<https://github.com/Theflowyears/QingyiPersonal> · MIT · OneBot v11
+
+**判断：识别极简、纪律极严。** 它几乎不判情绪：只认「明确对她说的」证据（`addressed_to_self`
+且非引用/扮演），13 个好感词/11 个责备词，四维 v/a/control/attention 各带半衰期，全部事件可重放、
+参数用哈希冻结、两把锁（动力学 vs 证据口径）分开。
+
+| 它的做法 | 我们的状态 |
+| --- | --- |
+| 证据门槛：引用/转述/扮演不判，机器拼接不判 | **待采纳 P0-4** |
+| 情感**影子模式**：默认只观测不注入，人工签字才许接管 | 参考：我们的新机制先按"只记录不生效"上线一周 |
+| 参数两把锁 + 事件级重放校验 | 已同向（`stateHash` 重放）；他们的做法更彻底 |
+
+### 另外两个只看 README 的（选型参考，不采纳）
+
+- <https://github.com/123zxs345/dsh-plugin-companion-memory> · MIT：选择性记忆（画像→提炼→短总结→相关才入选，最多 24 条）。"记忆不是存多，是记住对"——和我们的 heat/importance 互补，暂不动。
+- <https://github.com/wz20/dsh-dafeiyu-dot> · MIT：**DSH 插件直接接 QQ**（NapCat/OneBot v11）+ 记忆宫殿 + 情绪语音、语音通话。证明「QQ + DSH」这条路线有人走通；它的"情绪"是给 TTS 打标签，没有状态机，不是我们要的形态。
+
 ## 还没读的
 
-`ccawmiku/dsh-salon`（陪伴群聊+私聊）、`zuoyunlai/dsh-pet-plugin`（桌宠 + TTS）、`ailreth/xiaoxiao-persona-core`、`@m-rui/dsh-mate-companion`（npm）、`dsh-self`（npm）。
+`ccawmiku/dsh-salon`（陪伴群聊+私聊，只看了市场简介）、`zuoyunlai/dsh-pet-plugin`（桌宠 + TTS）、
+`ailreth/xiaoxiao-persona-core`、`@m-rui/dsh-mate-companion`（npm）、`dsh-self`（npm）。
+
+2026-11-27 搜索时看到、还没读源码的：`ruiyuanyisu/dsh-seed-of-memory`（SQLite 记忆层）、
+`dsh-cerebrum`（仿脑认知/四神经调质，npm）、`@nightpainters/dsh-ling`（人格可回滚，npm）、
+`dsydd/dsh-speak-up`（主动搭话，npm）、`DreamDonghao/insoulforge`（C++23 OneBot + 好感度）、
+`Lingximo/Lysmor`（自托管陪伴系统）、`JieRobot/wanyu-ai-android`（PAD + Live2D）。
+都不影响本轮结论；要动某条具体机制时再回去读。
 
 ## 我们的差异（别为了对齐而丢）
 

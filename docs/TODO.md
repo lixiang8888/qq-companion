@@ -127,4 +127,17 @@
    回顾写不出来时**不清正文**、下次心跳再试（不白丢数据）。
 32. 当前离线测试基线：见最新一次全量运行（`node --test --test-isolation=none --test-force-exit "test/*.test.mjs"`）。
 
+## 八、情绪驱动升级（2026-11-27 评审后，只写了文档，代码未动）
+
+33. **手册在 [docs/superpowers/plans/2026-11-27-emotion-driven-handbook.md](superpowers/plans/2026-11-27-emotion-driven-handbook.md)**。
+    这轮读了六个外部项目的源码（BioCore / dsh-mind / dsh-memory-persona-affect / EmotionAI Pro /
+    QingyiPersonal / dsh-character-presets），逐项采纳记录在 [docs/references.md](references.md)。
+    结论：架构不用改，缺的是「前因（精力/驱力）」和「后效（说话会累）」。
+34. **P0 五条一项都没动**：回复代谢、标签层时间窗、口是心非、来源过滤、危机硬线。
+    开工顺序按手册 §六；每条完成定义见 §四（测试→design 02→面板→真机一天→一次 commit）。
+35. **P0 开工前**先跑一次全量测试记下基线数字（手册说 908，以实跑为准）。
+36. **一周后决定** P1-1（驱力接主动门槛）和 P1-2（表达意图先行）——需要 P0 的真实数据，现在拍脑袋没用。
+37. **不做的已列成表**（手册 §五）：BioCore 的 274 模块、LLM 直报数值、概率心情迁移、
+    无否定词表、33 种情绪等。下次想改情绪时先看那张表，别重复讨论。
+
 
