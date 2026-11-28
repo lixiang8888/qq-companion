@@ -7,6 +7,7 @@
 // 文本要短且顺序固定：它每轮都在 prompt 尾部，变长等于每轮多付 token。
 
 import { driftLine, traitLine } from './personality.js';
+import { CARE_NOTE } from './distress.js';
 
 export function moodLabel(v) {
   if (v >= 0.7) return '不错';
@@ -71,9 +72,10 @@ export function stateLine(st) {
  * 每轮注入块。返回空串表示这轮没什么可说的（状态全在基线）。
  * @param {object} st 已 settle 的状态
  * @param {number} [now] 现在。人格那句「我最近」要现拼，需要它才判得出过没过期。
- * @param {{hidden?: boolean}} [o] hidden = 他说了「没事」但这种短句（见 appraise 的 isHidden）
+ * @param {{hidden?: boolean, distress?: boolean}} [o] hidden = 他说了「没事」但这种短句（见 appraise 的 isHidden）；
+ *   distress = 30 分钟痛苦窗口里（见 distress.js），先收起表演。
  */
-export function buildContext(st, now = 0, { hidden = false } = {}) {
+export function buildContext(st, now = 0, { hidden = false, distress = false } = {}) {
   const m = moodLabel(st.mood.v);
   const hint = MOOD_HINT[m] || '';
   const t = Number(now) || Number(st?.self?.at) || 0;
@@ -98,5 +100,7 @@ export function buildContext(st, now = 0, { hidden = false } = {}) {
   const line = driftLine(st.self, t) || traitLine(st);
   if (line) parts.push(line.replace(/^（|）$/g, ''));
 
-  return `（你现在的状态：${parts.join('；')}。这些只影响你怎么说话，不要说出口、不要解释；事实、数字、承诺、对他的评价一个字都不能变。）`;
+  const block = `（你现在的状态：${parts.join('；')}。这些只影响你怎么说话，不要说出口、不要解释；事实、数字、承诺、对他的评价一个字都不能变。）`;
+  // 痛苦窗口先顶在最前面——它比任何心情都优先，但事实/承诺的约束仍然要守。
+  return distress ? `${CARE_NOTE}\n${block}` : block;
 }

@@ -4,6 +4,7 @@
 
 import { applyDamage, applyWarmth, pushEmotion, settle, stateHash } from './affect/core.js';
 import { appraise } from './affect/appraise.js';
+import { detectDistress, distressLive, markDistress } from './affect/distress.js';
 import { buildContext } from './affect/inject.js';
 import { monthlyDrift, notePattern } from './affect/personality.js';
 import { withoutStageDirections } from './message.js';
@@ -39,18 +40,26 @@ export function createCompanion({ load, save, session, ownerQQ = '', now = Date.
       let st = settle(load(), t);
       // 括号里的动作/画面不参与情绪判定：那是他打的字，不是真的发生在她身上。
       // 她的情绪只该由他「说」的话起——否则一句「（偷看裙底）」就真能把她撩到。
-      const a = appraise(withoutStageDirections(msg.text), { direct: true });
-      if (a.emotion) st = pushEmotion(st, a.emotion, t);
-      if (a.damage > 0) st = applyDamage(st, a.damage, t).state;
-      // 被认真对待会加温：只涨信任/亲密，不动戒备（戒备只能靠时间回落）。
-      if (a.emotion?.label === '被夸') st = applyWarmth(st, 0.01, t).state;
-      if (a.emotion?.label && PATTERN_DELTAS[a.emotion.label]) {
-        st = notePattern(st, a.emotion.label, PATTERN_DELTAS[a.emotion.label], t);
+      const heard = withoutStageDirections(msg.text);
+      const a = appraise(heard, { direct: true });
+      // 真实痛苦信号：这一轮不是「她的情绪」的事，是她该认真接人的时候。
+      // 不推情绪、不记账，只在状态里留一个 30 分钟窗口（见 affect/distress.js）。
+      const careWord = detectDistress(heard);
+      if (careWord) {
+        st = markDistress(st, careWord, t);
+      } else {
+        if (a.emotion) st = pushEmotion(st, a.emotion, t);
+        if (a.damage > 0) st = applyDamage(st, a.damage, t).state;
+        // 被认真对待会加温：只涨信任/亲密，不动戒备（戒备只能靠时间回落）。
+        if (a.emotion?.label === '被夸') st = applyWarmth(st, 0.01, t).state;
+        if (a.emotion?.label && PATTERN_DELTAS[a.emotion.label]) {
+          st = notePattern(st, a.emotion.label, PATTERN_DELTAS[a.emotion.label], t);
+        }
       }
       st = monthlyDrift(st, t).state; // 同月是空操作；跨月才结算
       save(st);
 
-      const context = buildContext(st, t, { hidden: a.hidden });
+      const context = buildContext(st, t, { hidden: a.hidden, distress: distressLive(st, t) });
       // heat 决定这条记忆热不热（直接影响她多久忘掉它）。认不出情绪的句子原本只能靠
       // 上一次情绪的残留强度，等于「你吼了一句」和「今天吃了黄焖鸡」一样轻。
       // appraise 现在给一个兜底热度；真的一点分量都没有的闲话仍然传 null，走老路。
