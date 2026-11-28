@@ -234,7 +234,10 @@ export function createBrowser({
       port, profileDir: currentProfile, headless, extraFlags,
       windowSize: `${viewport.width},${viewport.height}`, url,
     }), { stdio: 'ignore', windowsHide: true });
-    child.on?.('exit', (code) => { if (!closing && code !== 0) log.warn?.(`浏览器退出了（code ${code}）`); });
+    child.on?.('exit', (code) => {
+      child = null;
+      if (!closing && code !== 0) log.warn?.(`浏览器退出了（code ${code}）`);
+    });
 
     // 等 DevTools 端口活过来。
     const deadline = now() + openTimeoutMs;
@@ -320,6 +323,14 @@ export function createBrowser({
 
   async function close() {
     closing = true;
+    // 先请它自己退：Chromium 只在**正常退出**时把 cookie/存储刷回磁盘。
+    // 直接 taskkill /F 会丢最近的写入——2026-11-28 实测：扫码登录成功、关窗后登录态没了，
+    // 因为 SESSDATA 还停在内存里。这里给 2 秒发 Browser.close，再等最多 3 秒它自己走。
+    if (child) {
+      try { await Promise.race([send('Browser.close').catch(() => {}), sleep(2000)]); } catch { /* 已经断开 */ }
+      const graceful = now() + 3000;
+      while (child && now() < graceful) await sleep(100);
+    }
     try { ws?.close(); } catch { /* 已经断了 */ }
     ws = null;
     for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('关闭')); }
