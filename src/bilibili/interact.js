@@ -68,30 +68,59 @@ export async function sendDanmaku({ browser, bvid = '', cid = 0, text = '', prog
   }
 }
 
-const FIND_INPUT = `(() => {
+// 评论区是懒加载 + 嵌套 shadow DOM（bili-comments > bili-comment-box > .brt-editor）：
+// 不先滚到评论区、不递归进 shadowRoot，就永远「找不到输入框」（2026-11-28 真机探针实测）。
+// 先滚过去、等它渲染，再在 shadow 树里递归找。
+const SCROLL_COMMENTS = `(() => {
   const host = document.querySelector('bili-comments');
-  const root = host && host.shadowRoot;
-  if (!root) return null;
-  const el = root.querySelector('[contenteditable="true"], textarea, input[type="text"]');
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  if (!host) return false;
+  host.scrollIntoView({ block: 'start' });
+  return true;
+})()`;
+
+const FIND_INPUT = `(() => {
+  const walk = (root, depth) => {
+    if (!root || depth > 6) return null;
+    const el = root.querySelector('[contenteditable="true"], textarea, input[type="text"]');
+    if (el) {
+      el.scrollIntoView({ block: 'center' });
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height };
+    }
+    for (const n of root.querySelectorAll('*')) {
+      if (!n.shadowRoot) continue;
+      const hit = walk(n.shadowRoot, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const host = document.querySelector('bili-comments');
+  return host && host.shadowRoot ? walk(host.shadowRoot, 1) : null;
 })()`;
 
 const FIND_BUTTON = `(() => {
+  const walk = (root, depth) => {
+    if (!root || depth > 6) return null;
+    const btn = Array.from(root.querySelectorAll('button, [role="button"], [class*="publish"], [class*="send"]'))
+      .find((x) => /发布|发送/.test(String(x.textContent || '').trim()));
+    if (btn) {
+      const r = btn.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height };
+    }
+    for (const n of root.querySelectorAll('*')) {
+      if (!n.shadowRoot) continue;
+      const hit = walk(n.shadowRoot, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  };
   const host = document.querySelector('bili-comments');
-  const root = host && host.shadowRoot;
-  if (!root) return null;
-  const btn = Array.from(root.querySelectorAll('button, [role="button"], [class*="publish"], [class*="send"]'))
-    .find((x) => /发布|发送/.test(String(x.textContent || '').trim()));
-  if (!btn) return null;
-  const r = btn.getBoundingClientRect();
-  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  return host && host.shadowRoot ? walk(host.shadowRoot, 1) : null;
 })()`;
 
 /**
- * 发一条评论：点输入框 → 打字 → 点发布 → 重新拉最新评论确认自己的话在。
- * 页面结构是 shadow DOM，登录态下才存在；任何一步没走通都返回失败，不假装。
+ * 发一条评论：滚到评论区 → 等组件渲染 → 点输入框 → 打字 → 点发布 → 重新拉最新评论确认自己的话在。
+ * 页面结构是懒加载 + 嵌套 shadow DOM；任何一步没走通都返回失败，不假装。
  */
 export async function sendComment({
   browser, text = '', aid = 0, sleep = sleepDefault, readRepliesImpl = readReplies,
@@ -99,14 +128,31 @@ export async function sendComment({
   const msg = String(text || '');
   if (!msg) return { ok: false, reason: 'empty' };
   let input = null;
-  try { input = await browser.evaluate(FIND_INPUT); } catch { /* 页面没有评论组件 */ }
-  if (!input || typeof input.x !== 'number') return { ok: false, reason: 'no-input' };
+  try { await browser.evaluate(SCROLL_COMMENTS); } catch { /* 没有评论区组件 */ }
+  // 评论组件懒加载，实测要好几秒（`bili-comments` 先出现、里面的编辑框后渲染）；
+  // 给它 5 次机会、每次隔 1.2 秒，总共约 6 秒，别一次找不到就放弃。
+  await sleep(1500);
+  for (let i = 0; i < 5; i += 1) {
+    try { input = await browser.evaluate(FIND_INPUT); } catch { input = null; }
+    if (input && Number.isFinite(input.x)) break;
+    input = null;
+    if (i < 4) await sleep(1200);
+  }
+  if (!input) return { ok: false, reason: 'no-input' };
   try {
     await browser.click(input.x, input.y);
     await browser.insertText(msg);
-    await sleep(300);
-    const btn = await browser.evaluate(FIND_BUTTON);
-    if (!btn || typeof btn.x !== 'number') return { ok: false, reason: 'no-button' };
+    await sleep(500);
+    // 发布按钮在没输入内容前是 0×0（看不见），打完字才出现：也是三次机会。
+    let btn = null;
+    for (let i = 0; i < 3; i += 1) {
+      let got = null;
+      try { got = await browser.evaluate(FIND_BUTTON); } catch { got = null; }
+      const visible = got && Number.isFinite(got.x) && !(got.x === 0 && got.y === 0);
+      if (visible) { btn = got; break; }
+      await sleep(500);
+    }
+    if (!btn) return { ok: false, reason: 'no-button' };
     await browser.click(btn.x, btn.y);
     await sleep(1500);
     const got = await readRepliesImpl(browser, { aid, limit: 20, sort: 0 });
