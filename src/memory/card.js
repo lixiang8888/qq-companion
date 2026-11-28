@@ -408,12 +408,19 @@ export function selectForPrompt(card, { now = 0, maxChars = 2200, query = '' } =
   let used = 0;
   // 按日历日算，不按 24 小时算：00:10 看前天晚上的事，除以 24 小时只有 1 天多，会标成「昨天」。
   const midnight = (t) => { const d = new Date(Number(t) || 0); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const clockOf = (t) => {
+    const d = new Date(Number(t) || 0);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
   const today0 = midnight(now);
   for (const r of rankForPrompt(card, { now, query })) {
     if (seen.has(r.id)) continue;
     seen.add(r.id);
     const days = Math.max(0, Math.round((today0 - midnight(r.lastSeenAt)) / DAY_MS));
-    const when = days === 0 ? '今天' : days === 1 ? '昨天' : days === 2 ? '前天' : days < 7 ? `${days} 天前` : `${Math.floor(days / 7)} 周前`;
+    const day = days === 0 ? '今天' : days === 1 ? '昨天' : days === 2 ? '前天' : days < 7 ? `${days} 天前` : `${Math.floor(days / 7)} 周前`;
+    // 2026-11-28：她编出「前天夜里两点」——只给日期，模型就自己补钟点。
+    // 所以他的原话带时刻；她自己的活动/想法不带（那晚在动的是谁，一眼要能分清）。
+    const when = r.source === 'said' && days <= 6 ? `${day} ${clockOf(r.lastSeenAt)}` : day;
     // 一条记忆带两样东西：它现在有多清楚，以及记下它时我的心情。
     const bits = [];
     if (r.clarity !== 'vivid') bits.push(CLARITY_LABEL[r.clarity]);
@@ -432,7 +439,7 @@ export function selectForPrompt(card, { now = 0, maxChars = 2200, query = '' } =
     used += line.length + 1;
   }
   const text = lines.length
-    ? `【你记得的事】\n${lines.join('\n')}\n（这些是以前的事，不是他刚说的；不确定就说记不清，别编。）`
+    ? `【你记得的事】\n${lines.join('\n')}\n（这些是以前的事，不是他刚说的；带钟点的都是他说话的时刻，没钟点的是我自己看到、想到的。记不清就说记不清，别编时间。）`
     : '';
   return { text, lines, picks };
 }

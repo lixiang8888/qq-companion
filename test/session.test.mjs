@@ -432,3 +432,14 @@ test('压缩失败之后又成功：错误标成「已恢复」，不把旧账�
   for (let i = 0; i < 6; i += 1) await s.prompt('p', `后面${i}`);
   assert.ok(s.snapshot().lastError?.resolvedAt > 0, '成功之后要标已恢复');
 });
+
+// 2026-11-28：她编出「前天夜里两点」，数据里根本没这事。
+// 光给记忆加钟点不够——系统提示里也要钉一条：没有时刻就不许编时刻。
+test('系统提示里钉死：不许编具体钟点', async () => {
+  const calls = [];
+  const complete = async ({ system }) => { calls.push(system); return '嗯'; };
+  const s = createLocalSession({ complete, system: '你是小鲸鱼' });
+  await s.prompt('p', '我晚上都是乖乖睡觉的');
+  assert.match(calls[0], /说具体钟点/);
+  assert.match(calls[0], /不许为了显得可信编一个时间/);
+});

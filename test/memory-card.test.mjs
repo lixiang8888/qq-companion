@@ -229,8 +229,8 @@ test('系统里真发生过的事算有根', async () => {
 test('记忆标签按日历日算：00:10 看前天晚上，是「前天」不是「昨天」', () => {
   const at = new Date(2026, 5, 1, 23, 30).getTime(); // 6-01 23:30
   const card = remember(createCard(0), '他说他小时候在河边长大，家里还养过一条狗', { now: at, owner: true });
-  assert.match(render(card, { now: at + 20 * 60e3 }), /\[今天\]/);
-  assert.match(render(card, { now: new Date(2026, 5, 3, 0, 10).getTime() }), /\[前天\]/);
+  assert.match(render(card, { now: at + 20 * 60e3 }), /\[今天 23:30\]/);
+  assert.match(render(card, { now: new Date(2026, 5, 3, 0, 10).getTime() }), /\[前天 23:30\]/);
 });
 
 test('记忆标签：过了午夜也还是「昨天」，不会变成「2 天前」', () => {
@@ -238,5 +238,27 @@ test('记忆标签：过了午夜也还是「昨天」，不会变成「2 天前
     now: new Date(2026, 4, 31, 8, 0).getTime(), // 5-31 早
     owner: true,
   });
-  assert.match(render(card, { now: new Date(2026, 5, 1, 23, 50).getTime() }), /\[昨天\]/);
+  assert.match(render(card, { now: new Date(2026, 5, 1, 23, 50).getTime() }), /\[昨天 08:00\]/);
+});
+
+// 2026-11-28：她说「前天夜里两点你在干嘛」——数据里根本没有 02:00 这件事。
+// 根子是记忆只给日期、不给钟点，模型自己补了一个「两点」。现在：
+//   · 他的话带时刻（那是可以核对的）；
+//   · 她自己的活动/想法不带时刻（那晚在动的是谁，要一眼分得清）。
+test('记忆：他的话带钟点，她自己的记录不带', () => {
+  const at = new Date(2026, 5, 1, 23, 30).getTime();
+  const mine = remember(createCard(0), '他说他小时候在河边长大', { now: at, owner: true });
+  assert.match(render(mine, { now: at + 60e3 }), /\[今天 23:30\]/);
+
+  const hers = remember(createCard(0), '看《放开那个女巫》第一章，看到「你好」', { now: at, source: 'seen' });
+  const line = render(hers, { now: at + 60e3 });
+  assert.match(line, /\[今天\]/);
+  assert.ok(!/\[今天 \d{2}:\d{2}\]/.test(line), '她自己的活动不报钟点');
+});
+
+test('记忆注入的说明写清：带钟点的是他说话的时刻', () => {
+  const card = remember(createCard(0), '他说他小时候在河边长大', { now: 1000, owner: true });
+  const text = render(card, { now: 1000 + 60e3 });
+  assert.match(text, /带钟点的都是他说话的时刻/);
+  assert.match(text, /别编时间/);
 });
