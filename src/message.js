@@ -185,6 +185,16 @@ export function withoutStageDirections(text) {
     .replace(/【[^】]*】/g, ' ');
 }
 
+// 引用回来的那句不是他这一轮说的话（`withQuote` 写成 `[他是在回复「…」] ` 缩在正文前面）。
+// 情绪判定要把它剥掉——否则他引一句「你真笨」就能把她惹毛。
+// 引用照常出现在 msg.text 里给模型看，只是不参与「这句话冲她来」的判断。
+const QUOTE_PREFIX = /^\[他是在回复「[^」]*」\]\s*/gmu;
+
+/** 只留「他这一轮自己说的话」：去引用前缀 + 去括号里的动作/转发内容。 */
+export function ownWords(text) {
+  return withoutStageDirections(String(text ?? '').replace(QUOTE_PREFIX, ''));
+}
+
 /** 取出这条消息引用了哪一条（reply 段只有 id）。 */
 export function replyIdOf(segments) {
   const seg = (segments || []).find((s) => s?.type === 'reply');

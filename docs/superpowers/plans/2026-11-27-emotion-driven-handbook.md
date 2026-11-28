@@ -188,3 +188,22 @@
 | EmotionAI Pro | 源码：emotion_expert（prompt/fallback） | 只参考关系阶段命名与过渡保护 |
 | QingyiPersonal | 源码：emotion_core / emotion_dynamics / emotion_shadow | 抄证据门槛、影子模式、两把锁 |
 | dsh-character-presets | 源码：luna-emotion / luna-soul | 抄口是心非、5 组混合词；不抄随机迁移 |
+
+---
+
+## 执行记录（2026-11-28）
+
+P0 五条全部落地，顺序按 §六（P0-3 → P0-5 → P0-1 → P0-2 → P0-4），每条一笔 commit、带测试：
+
+| 条目 | 落点 | commit | 测试 |
+| --- | --- | --- | --- |
+| P0-3 口是心非 | `appraise.js` 的 `isHidden` + `inject.js` 一句提示 | `bcf580b` | `test/affect-hidden.test.mjs`（7） |
+| P0-5 危机硬线 | `src/affect/distress.js` + `companion.js` / `inject.js` | `6e5dcbe` | `test/distress.test.mjs`（8） |
+| P0-1 回复代谢 | `src/energy.js` + `behavior.js` / `companion.js` / `host.js` | `b03dc51` | `test/energy.test.mjs`（7） |
+| P0-2 标签层时间窗 | `affect/core.js` 的 `settleLabel` / `pushEmotion` | `5aee8d9` | `test/affect-label.test.mjs`（7） |
+| P0-4 来源过滤 | `message.js` 的 `ownWords` + `companion.js` | 本次 | `test/affect-source.test.mjs`（7） |
+
+离线全量基线：**908 → 935 项全过**。
+
+**下一步（P1）：** 真机跑一周，看 P0-1/2/3 的实际手感；P0-5 的窗口没接主动通道、
+P0-4 的转述/扮演没判，这两条记在 TODO 八。P2 的参数出处表和 T1~T6 等真实数据回来再写。

@@ -8,7 +8,7 @@ import { detectDistress, distressLive, markDistress } from './affect/distress.js
 import { buildContext } from './affect/inject.js';
 import { bodyOf, metabolizeBody, settleBody } from './energy.js';
 import { monthlyDrift, notePattern } from './affect/personality.js';
-import { withoutStageDirections } from './message.js';
+import { ownWords } from './message.js';
 
 // 反复出现的事才会改性格：这里只登记证据，改不改由月度结算决定。
 const PATTERN_DELTAS = {
@@ -42,8 +42,8 @@ export function createCompanion({ load, save, session, ownerQQ = '', now = Date.
       // 安静就回血（惰性结算，不靠每轮写盘）；说话的成本在真正发出去之后扣（noteSpoke）。
       st = { ...st, body: settleBody(bodyOf(st), t) };
       // 括号里的动作/画面不参与情绪判定：那是他打的字，不是真的发生在她身上。
-      // 她的情绪只该由他「说」的话起——否则一句「（偷看裙底）」就真能把她撩到。
-      const heard = withoutStageDirections(msg.text);
+      // 引用回来的那句（「他是在回复『…』」）也不算他这一轮说的话——见 message.js 的 ownWords。
+      const heard = ownWords(msg.text);
       const a = appraise(heard, { direct: true });
       // 真实痛苦信号：这一轮不是「她的情绪」的事，是她该认真接人的时候。
       // 不推情绪、不记账，只在状态里留一个 30 分钟窗口（见 affect/distress.js）。
