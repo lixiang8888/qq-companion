@@ -3017,6 +3017,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         catch (e2) { log.warn?.(`这一句没发出去：${e2.message}`); }
       }
     }
+    // 说出口的话要付体力（她不是永动机）：一轮只扣一次，按总字数算；没发出去的不算。
+    if (act.text) companion.noteSpoke(act.text);
     // 表情另起一条：OneBot 的 image 段不能和文字合并成一个气泡。
     const sticker = act.stickers.length ? await sendSticker(msg, act.stickers[0]) : null;
 

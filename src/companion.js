@@ -6,6 +6,7 @@ import { applyDamage, applyWarmth, pushEmotion, settle, stateHash } from './affe
 import { appraise } from './affect/appraise.js';
 import { detectDistress, distressLive, markDistress } from './affect/distress.js';
 import { buildContext } from './affect/inject.js';
+import { bodyOf, metabolizeBody, settleBody } from './energy.js';
 import { monthlyDrift, notePattern } from './affect/personality.js';
 import { withoutStageDirections } from './message.js';
 
@@ -38,6 +39,8 @@ export function createCompanion({ load, save, session, ownerQQ = '', now = Date.
 
       const t = now();
       let st = settle(load(), t);
+      // 安静就回血（惰性结算，不靠每轮写盘）；说话的成本在真正发出去之后扣（noteSpoke）。
+      st = { ...st, body: settleBody(bodyOf(st), t) };
       // 括号里的动作/画面不参与情绪判定：那是他打的字，不是真的发生在她身上。
       // 她的情绪只该由他「说」的话起——否则一句「（偷看裙底）」就真能把她撩到。
       const heard = withoutStageDirections(msg.text);
@@ -86,9 +89,23 @@ export function createCompanion({ load, save, session, ownerQQ = '', now = Date.
       return { state: st, context, damage: a.damage, hash: stateHash(st), reply };
     },
 
+    /**
+     * 她说出口的话要付代谢成本：累不是提示词，是算出来的（见 energy.js）。
+     * 由 host 在真的发出去之后调用——说了但没发出去的不算，选「不回」的也不算。
+     */
+    noteSpoke(text) {
+      const t = now();
+      const st = settle(load(), t);
+      const body = metabolizeBody(settleBody(bodyOf(st), t), text, t);
+      save({ ...st, body });
+      return body;
+    },
+
     /** 面板/调试用：不产生副作用地看一眼当前状态。 */
     snapshot() {
-      return settle(load(), now());
+      const t = now();
+      const st = settle(load(), t);
+      return { ...st, body: settleBody(bodyOf(st), t) };
     },
   };
 }

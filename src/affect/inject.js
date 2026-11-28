@@ -8,6 +8,7 @@
 
 import { driftLine, traitLine } from './personality.js';
 import { CARE_NOTE } from './distress.js';
+import { bodyOf } from '../energy.js';
 
 export function moodLabel(v) {
   if (v >= 0.7) return '不错';
@@ -63,6 +64,8 @@ export function stateLine(st) {
   const d = Number(st?.emotion?.d);
   if (Number.isFinite(d) && (d <= 0.35 || d >= 0.7)) bits.push(`底气 ${d.toFixed(2)}`);
   bits.push(`信任 ${st.relation.trust.toFixed(2)}`, `亲密 ${st.relation.intimacy.toFixed(2)}`);
+  // 精力只给面板看：低了就是「说不动」，和心情低（不想说）不是一件事。
+  bits.push(`精力 ${bodyOf(st).energy.toFixed(2)}`);
   if (st.relation.guard >= 0.3) bits.push(`戒备 ${st.relation.guard.toFixed(2)}`);
   if (Number(st.relation.debt) >= 0.05) bits.push(`欠着 ${Number(st.relation.debt).toFixed(2)}`);
   return bits.join(' · ');
