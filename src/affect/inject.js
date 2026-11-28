@@ -71,8 +71,9 @@ export function stateLine(st) {
  * 每轮注入块。返回空串表示这轮没什么可说的（状态全在基线）。
  * @param {object} st 已 settle 的状态
  * @param {number} [now] 现在。人格那句「我最近」要现拼，需要它才判得出过没过期。
+ * @param {{hidden?: boolean}} [o] hidden = 他说了「没事」但这种短句（见 appraise 的 isHidden）
  */
-export function buildContext(st, now = 0) {
+export function buildContext(st, now = 0, { hidden = false } = {}) {
   const m = moodLabel(st.mood.v);
   const hint = MOOD_HINT[m] || '';
   const t = Number(now) || Number(st?.self?.at) || 0;
@@ -80,6 +81,8 @@ export function buildContext(st, now = 0) {
   if (hint) parts.push(`心情${m}：${hint}`);
   const labelHint = LABEL_HINT[st?.emotion?.label] || '';
   if (labelHint) parts.push(labelHint);
+  // 嘴硬：不改情绪、不记账，只是别把「没事」当真、别追问。
+  if (hidden) parts.push('他嘴上说没事，你看不像没事：别追问，轻一点');
   // 有标签的时候标签已经把话说完了，不再叠一条底气的；标签散掉之后才轮到它——
   // 那正是"刚才那件事过去了，可她还是抬不起头"的那一段。
   const dHint = labelHint ? '' : D_HINT(Number(st?.emotion?.d ?? 0.5));

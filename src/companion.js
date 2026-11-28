@@ -50,7 +50,7 @@ export function createCompanion({ load, save, session, ownerQQ = '', now = Date.
       st = monthlyDrift(st, t).state; // 同月是空操作；跨月才结算
       save(st);
 
-      const context = buildContext(st, t);
+      const context = buildContext(st, t, { hidden: a.hidden });
       // heat 决定这条记忆热不热（直接影响她多久忘掉它）。认不出情绪的句子原本只能靠
       // 上一次情绪的残留强度，等于「你吼了一句」和「今天吃了黄焖鸡」一样轻。
       // appraise 现在给一个兜底热度；真的一点分量都没有的闲话仍然传 null，走老路。

@@ -17,6 +17,23 @@ export const SAD = ['难过', '难受', '伤心', '委屈', '想哭', '好累', 
 // 注意别往 MILD 里放 PRAISE 里已有的词（抱抱/摸摸/贴贴）：那会把「被夸」整个吃成「羞」。
 export const INTIMATE_MILD = ['洗澡', '洗完澡', '洗了个澡', '没穿', '只穿', '床上', '一起睡', '睡衣'];
 export const INTIMATE_BOLD = ['🦌', '想要你', '想上你', '亲你', '摸你', '脱掉', '做那种', '弄了', '硬了', '湿了'];
+
+// 口是心非：退让词单独看都不像情绪，但配上短句就是「算了，不说了」。
+// 判据来自 dsh-character-presets 的 isHidden（2026-11-27 评审后加）：退让词 + 长句
+// 不算（长句里的「随便」往往是真的随便）+ 有求助词就不算（那是撒娇，不是嘴硬）。
+export const RETREAT_MARKERS = ['没事', '还好', '随便', '无所谓', '算了', '别管我', '不用了', '还行', '我很好', '你忙吧', '不打扰', '我都行', '听你的', '知道了'];
+export const SEEKING_MARKERS = ['抱抱', '陪我', '理我', '哄', '安慰', '摸摸', '在吗', '别走'];
+const HIDDEN_MAX_CHARS = 12;
+
+/** 是不是「嘴上没事」。只判文本，不看情绪——情绪照常算，这条只加一层语气。 */
+export function isHidden(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  if (!RETREAT_MARKERS.some((w) => t.includes(w))) return false;
+  if (t.length > HIDDEN_MAX_CHARS) return false;
+  return !SEEKING_MARKERS.some((w) => t.includes(w));
+}
+
 const NEGATIONS = ['不太', '不怎么', '没那么', '不够', '不', '没', '没有', '别', '不是', '并不', '才不'];
 const MIXED = [
   { re: /气笑|气笑了/, label: '生气+好笑' },
@@ -72,12 +89,19 @@ export function fallbackHeat(text) {
   return Math.min(0.45, Math.round(v * 100) / 100);
 }
 
+export function appraise(text, opts = {}) {
+  const result = appraiseBase(text, opts);
+  // 内容明确是亲近/被夸时不算嘴硬（「没事，我特别喜欢你」不是在忍）。
+  const warm = result.emotion?.label === '被夸' || result.emotion?.label === '羞';
+  return { ...result, hidden: !warm && isHidden(text) };
+}
+
 /**
  * @param {string} text 对方这一轮说的话
  * @param {{direct?: boolean}} [o] direct=false 表示这句不是对她说的（路过），强度打折
  * @returns {{emotion: {v:number,a:number,intensity:number,label?:string}|null, damage: number, heat: number, mixed?: boolean}}
  */
-export function appraise(text, { direct = true } = {}) {
+function appraiseBase(text, { direct = true } = {}) {
   const t = String(text || '');
   if (!t.trim()) return { emotion: null, damage: 0, heat: 0 };
 
