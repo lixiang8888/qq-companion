@@ -8,6 +8,10 @@
 import { createHash } from 'node:crypto';
 
 export const EMOTION_HALF_MS = 30 * 60e3;      // 情绪强度半衰期
+// 标签层只看最近半小时：它答的是「刚刚发生了什么」，不是「攒了多少」。
+// 以前标签跟着强度一起指数衰减，一次强刺激会挂两个多小时，看起来像一直在演。
+export const LABEL_WINDOW_MS = 30 * 60e3;
+export const LABEL_EVENTS_MAX = 20;
 export const MOOD_DECAY_MS = 24 * 3600e3;      // 心境回落基线
 export const MOOD_FOLLOW_MS = 8 * 3600e3;      // 心境跟随当前情绪
 export const REPAIR_HALF_MS = 4 * 86400e3;     // 修复：按残余比例，半衰期 3~5 天取中
@@ -48,7 +52,7 @@ const decay = (dtMs, halfMs) => Math.pow(0.5, Math.max(0, dtMs) / halfMs);
 export function initState(now = 0) {
   return {
     version: 1,
-    emotion: { v: BASELINE.v, a: BASELINE.a, d: BASELINE.d, intensity: 0, at: now, label: '' },
+    emotion: { v: BASELINE.v, a: BASELINE.a, d: BASELINE.d, intensity: 0, at: now, label: '', labelAt: 0, recent: [] },
     mood: { v: BASELINE.v, a: BASELINE.a, at: now },
     relation: {
       trust: 0.5, intimacy: 0.4, guard: 0.2, debt: 0,
@@ -82,6 +86,10 @@ function settleEmotion(st, now) {
   // 老状态文件里没有 d（支配度是后来加的）。这里就地补基线，不用单独写迁移：
   // 缺键会让下面的衰减算出 NaN，把整份情绪状态污染掉。
   if (!Number.isFinite(e.d)) e.d = BASELINE.d;
+  // 老状态文件里也没有标签窗口：用现有的 label 补一条，升级当天她的情绪别凭空消失。
+  if (!Array.isArray(e.recent)) {
+    e.recent = e.label ? [{ at: Number(e.labelAt) || e.at, label: e.label, d: clamp(Number(e.intensity) || 0.3) }] : [];
+  }
   const dt = now - e.at;
   if (dt <= 0) return;
   const f = decay(dt, EMOTION_HALF_MS);
@@ -94,10 +102,28 @@ function settleEmotion(st, now) {
     e.v = BASELINE.v;
     e.a = BASELINE.a;
     e.d = BASELINE.d;
-    // 情绪散尽了，标签也跟着走。留着的话"刚被戳到"会永远挂在她身上。
-    e.label = '';
   }
   e.at = now;
+  // 标签由窗口重新算（不跟强度一起散）：「刚被戳到」半小时后就该过去了。
+  settleLabel(e, now);
+}
+
+/** 标签层：最近半小时里谁拿到的分最多；没有新证据 = 没标签。 */
+function settleLabel(e, now) {
+  const cut = now - LABEL_WINDOW_MS;
+  const window = e.recent.filter((x) => x && x.label && Number(x.at) >= cut);
+  e.recent = window;
+  const sums = new Map();
+  for (const x of window) sums.set(x.label, (sums.get(x.label) || 0) + (Number(x.d) || 0));
+  let best = '';
+  let bestScore = 0;
+  for (const [k, v] of sums) {
+    if (!best || v > bestScore) { best = k; bestScore = v; }
+  }
+  let bestAt = 0;
+  for (const x of window) if (x.label === best) bestAt = Math.max(bestAt, Number(x.at) || 0);
+  e.label = best;
+  e.labelAt = bestAt;
 }
 
 function settleMood(st, now, before = st.emotion) {
@@ -167,9 +193,13 @@ export function pushEmotion(st, { v, a, d, intensity = 0.5, label = '' }, now) {
   // 它同时也是"度"——被骂两次比被骂一次更低，标签不会变，这个数会变。
   if (Number.isFinite(Number(d))) e.d = clamp(e.d + (clamp(d) - e.d) * k);
   e.intensity = clamp(e.intensity + clamp(intensity), 0, 2);
-  // 标签必须存下来：不存的话它只活在这一轮的函数返回值里，
-  // 注入和节奏都读不到它，等于六个情绪标签全是摆设。
-  if (label) e.label = String(label);
+  // 标签进窗口（不是直接定标签）：半小时内谁的分多谁说了算，见 settleLabel。
+  // 不存的话它只活在这一轮的函数返回值里，注入和节奏都读不到它。
+  if (label) {
+    e.recent = [...(Array.isArray(e.recent) ? e.recent : []), { at: now, label: String(label), d: clamp(intensity) }]
+      .slice(-LABEL_EVENTS_MAX);
+    settleLabel(e, now);
+  }
   e.at = now;
   return next;
 }
