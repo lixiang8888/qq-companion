@@ -1753,6 +1753,24 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     }
     // 什么都没发生（页面没起来 / 第一眼就失败）：不记账，她也没法编。
     if (!result?.facts) return state;
+    // 看屏局一步都没做（没点 / 没按 / 没等）：「玩了一局」是假信息，不记账。
+    // 2026-11-28 真机：点灯两次记成「玩了 1 分钟，动了 0 下」——其实是看屏没看成，
+    // 事后只有这一行，连原因（看屏失败几次、为什么）都没留下。
+    if (game.kind === 'vision'
+      && Number(result.clicks) + Number(result.keys) + Number(result.waits) === 0) {
+      const why = `${result.reason}；看屏失败 ${result.seeErrors || 0} 次`
+        + `${result.lastSeeError ? `：${result.lastSeeError}` : ''}`;
+      log.warn?.(`《${game.title}》一步都没动，不记账（${why}）`);
+      // 控制台日志在真机上经常看不到：留一份现场，下次直接查这里。
+      try {
+        writeFileSync(join(dataDir, 'game-debug.json'), JSON.stringify({
+          at: now(), game: game.id, title: game.title, reason: result.reason,
+          decisions: result.decisions, seeErrors: result.seeErrors || 0,
+          lastSeeError: result.lastSeeError || '', minutes: result.minutes,
+        }, null, 2));
+      } catch { /* 写不了也不影响她 */ }
+      return state;
+    }
 
     const t = Number(result.at) || now();
     const looks = Array.isArray(result.observations) ? result.observations : [];
@@ -1802,7 +1820,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       game: game.id, title: game.title, at: t, day: dayKeyOf(t0),
       facts: result.facts, victory: result.victory, quit: result.quit,
       thought: reaction.thought, label: reaction.label, intensity: reaction.intensity, anchor: reaction.anchor,
-      progress: result.progress,
+      progress: result.progress, reason: result.reason, decisions: result.decisions,
     });
     saveGameState(next);
     // 这局里她真想跟他说一句：记成没被说出口的事（不写就没有）。

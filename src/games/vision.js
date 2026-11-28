@@ -127,6 +127,8 @@ export async function runVisionSession(game, {
   let quit = false;
   let done = false;
   let reason = '';
+  let seeErrors = 0;
+  let lastSeeError = '';
 
   await browser.evaluate(`(() => {
     try { if (window.WG && window.WG.setLang) window.WG.setLang('zh'); } catch (e) {}
@@ -155,6 +157,8 @@ export async function runVisionSession(game, {
         const reply = await see({ dataUrl: shot.dataUrl, prompt });
         parsed = parseVisionAction(reply);
       } catch (e) {
+        seeErrors += 1;
+        lastSeeError = String(e?.message || e).slice(0, 120);
         if (tries === 0) { log?.warn?.(`《${game.title}》看一眼失败（${e.message}），再来一次`); continue; }
         log?.warn?.(`《${game.title}》看一眼失败（${e.message}），收摊`);
         reason = 'error';
@@ -183,7 +187,13 @@ export async function runVisionSession(game, {
     await sleep(stepMs);
   }
 
-  if (!reason) { done = await isDone(); reason = done ? 'done' : 'cap'; }
+  if (!reason) {
+    done = await isDone();
+    // 「步数满了」和「时间到了」是两件事。以前都写成「时间到了」，于是 40 步没动一下的局
+    // 看起来像是被时间打断的——那是假信息（2026-11-28 真机：点灯两次「玩了 1 分钟、动了 0 下」）。
+    if (done) reason = 'done';
+    else reason = now() >= deadline ? 'timeout' : 'cap';
+  }
 
   // 游戏自己报的数（有的游戏 HUD 上就有），能拿就拿，不硬求。
   let meta = null;
@@ -198,7 +208,11 @@ export async function runVisionSession(game, {
     `动了 ${clicks + keys} 下（点 ${clicks} 下 / 按 ${keys} 次 / 等 ${waits} 次）`,
   ];
   if (meta && Number(meta.moves) >= 0) bits.push(`游戏记了 ${Number(meta.moves)} 步`);
-  bits.push(done ? '这一局玩完了' : quit ? '她自己不想玩了' : '时间到了还没玩完');
+  bits.push(done ? '这一局玩完了'
+    : quit ? '她自己不想玩了'
+      : reason === 'error' ? '看屏出错，这局没玩成'
+        : reason === 'timeout' ? '时间到了还没玩完'
+          : '步数到上限了，还没玩完');
   return {
     game: game.id,
     title: game.title,
@@ -210,6 +224,8 @@ export async function runVisionSession(game, {
     waits,
     quit,
     reason,
+    seeErrors,
+    lastSeeError,
     victory: Boolean(done),
     facts: bits.join('，'),
     observations: looks,

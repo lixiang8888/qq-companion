@@ -87,6 +87,19 @@ test('看屏一局：看不懂这一步就等一手，不假装玩过', async ()
   assert.ok(out.actions.some((a) => /没看懂/.test(a.note)));
 });
 
+test('看屏一局：看懂但一直没动作，报「步数到上限」——不是「时间到了」', async () => {
+  const browser = fakeBrowser({ doneAfter: 99 });
+  const out = await runVisionSession(GAME, {
+    browser,
+    see: async () => '{"look":"看到棋盘","action":{"kind":"wait","ms":200}}',
+    maxMinutes: 5, maxDecisions: 2, stepMs: 1,
+    now: (() => { let t = 1000; return () => { t += 100; return t; }; })(),
+  });
+  assert.equal(out.reason, 'cap');
+  assert.equal(out.waits, 2);
+  assert.match(out.facts, /步数到上限了/);
+});
+
 test('看屏一局：看图接口挂了就收摊，不记成玩过', async () => {
   const browser = fakeBrowser({ doneAfter: 99 });
   let asked = 0;
@@ -99,5 +112,7 @@ test('看屏一局：看图接口挂了就收摊，不记成玩过', async () =>
   assert.equal(asked, 2, '看一眼失败再试一次');
   assert.equal(out.reason, 'error');
   assert.equal(out.decisions, 0);
-  assert.match(out.facts, /点 0 下/);
+  assert.equal(out.seeErrors, 2);
+  assert.match(out.lastSeeError, /HTTP 500/);
+  assert.match(out.facts, /看屏出错/);
 });

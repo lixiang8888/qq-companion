@@ -85,7 +85,7 @@ const VISION_CATALOG = [{
   read: '{"moves":3}',
 }];
 
-function setup({ catalog = FAKE_CATALOG, drivers = null, ctxOpts = {}, doneAfter = 2 } = {}) {
+function setup({ catalog = FAKE_CATALOG, drivers = null, ctxOpts = {}, doneAfter = 2, seeReply = SEE_REPLY } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-game-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
     enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9' },
@@ -106,7 +106,7 @@ function setup({ catalog = FAKE_CATALOG, drivers = null, ctxOpts = {}, doneAfter
     drivers: drivers || { fake: fakeDriver(calls) },
     fetchImpl: async (url) => {
       if (String(url).includes('api.deepseek.com')) {
-        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: SEE_REPLY } }] }) };
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: seeReply } }] }) };
       }
       return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) };
     },
@@ -207,4 +207,27 @@ test('看屏兜底：截一张、点一下、赢了；材料只报次数和看�
   assert.match(st.last.facts, /点 1 下/);
   assert.match(st.last.facts, /游戏记了 3 步/);
   assert.equal(st.library.lights.wins, 1);
+  // 怎么结束的、走了几步：失败时没有这两项就只能猜（2026-11-28 点灯 0 步事故）。
+  assert.ok(['done', 'cap', 'timeout'].includes(st.last.reason));
+  assert.ok(st.last.decisions >= 1);
+});
+
+// 2026-11-28 真机：点灯两次都记成「玩了 1 分钟、动了 0 下」——看屏没看成，却当成她玩过。
+// 一步都没做的局不记账；原因只进日志，不编成「她玩了」。
+test('看屏一步都没动：不记账，也不写「玩了一局」的假事实', async () => {
+  const { dataDir, host, calls, tick } = setup({
+    catalog: VISION_CATALOG, drivers: {}, ctxOpts: { credentials: 'k-123' }, seeReply: '嗯？',
+  });
+  await say(host);
+  tick(40 * 60e3);
+  const st = await host.game.play();
+  assert.equal(calls.open.length, 1, '浏览器还是开了');
+  assert.equal(calls.close, 1, '照样要关');
+  assert.equal(st.last, null, '没动一下，不算玩过');
+  assert.equal(st.plays, 0, '次数也不加');
+  // 现场留在 game-debug.json：控制台日志真机上看不到。
+  const dbg = JSON.parse(readFileSync(join(dataDir, 'game-debug.json'), 'utf8'));
+  assert.equal(dbg.game, 'lights');
+  assert.ok(['done', 'cap', 'timeout'].includes(dbg.reason), `实际 ${dbg.reason}`);
+  assert.ok(dbg.decisions >= 1);
 });

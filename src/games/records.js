@@ -80,6 +80,7 @@ export function migrateRecords(state = {}) {
 export function noteSession(state = {}, {
   game = '', title = '', at = 0, day = '', facts = '',
   victory = false, quit = false, thought = '', label = '', intensity = 0, anchor = '', progress = null,
+  reason = '', decisions = 0,
 } = {}) {
   const base = migrateRecords(state);
   const entry = {
@@ -94,6 +95,9 @@ export function noteSession(state = {}, {
     label: String(label || ''),
     intensity: Number(intensity) || 0,
     anchor: String(anchor || ''),
+    // 怎么结束的、一共几步：局失败时没有这两项，事后只能猜（2026-11-28 点灯 0 步事故）。
+    reason: String(reason || '').slice(0, 20),
+    decisions: Number(decisions) || 0,
   };
   const library = progress && entry.game
     ? { ...base.library, [entry.game]: { ...progress, title: entry.title, at: entry.at, day: entry.day } }
