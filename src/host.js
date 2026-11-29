@@ -1714,11 +1714,15 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
    * 跑一局。浏览器一定会被关掉；她中途想不出来就按当前状态收摊。
    * 局后感想跟读书同一套锚点规矩：引不出这一局真实发生的事，就不推情绪。
    */
-  async function runGame(t0) {
+  async function runGame(t0, { forceId = '' } = {}) {
     const state = readGameState();
+    // 强制试玩只是跳过「该不该玩」的闸门，不跳过总开关。
+    if (config.game?.enabled !== true) { log.warn?.('游戏没开（config.game.enabled），这局不玩'); return state; }
     const hasVision = Boolean(await visionKey());
-    const game = await chooseGame(t0, state, hasVision);
-    if (!game) { log.warn?.('游戏：目录里没有能玩的游戏'); return state; }
+    const game = forceId
+      ? games.find((g) => g.id === forceId) || null
+      : await chooseGame(t0, state, hasVision);
+    if (!game) { log.warn?.(`游戏：目录里没有能玩的游戏${forceId ? `（指定 ${forceId} 不在目录里）` : ''}`); return state; }
     const bin = String(config.game?.edgePath || '') || findBrowser();
     if (!bin) { log.warn?.('游戏：没找到可用的浏览器（Edge/Chrome），这次不玩'); return state; }
 
@@ -1740,7 +1744,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           browser, progress: state.library?.[game.id] || {}, now, sleep, log,
           maxMinutes: vd.maxMinutes, maxDecisions: vd.maxDecisions, stepMs: vd.stepMs,
           see: async ({ dataUrl, prompt }) => {
-            const r = await describeImage({ dataUrl, prompt, key, fetchImpl, timeoutMs: 60000, maxTokens: 1200 });
+            // 3000 而不是 1200：这是推理模型，思考先吃预算；1200 时 content 可能是空的，
+            // 表现就是「看一眼失败」×2 → 一个动作都没有（2026-11-28 点灯 0 步事故的高度可疑项）。
+            const r = await describeImage({ dataUrl, prompt, key, fetchImpl, timeoutMs: 60000, maxTokens: 3000 });
             if (!r?.ok) throw new Error(r?.reason || '看图失败');
             return String(r.text || '');
           },
@@ -1767,6 +1773,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           at: now(), game: game.id, title: game.title, reason: result.reason,
           decisions: result.decisions, seeErrors: result.seeErrors || 0,
           lastSeeError: result.lastSeeError || '', minutes: result.minutes,
+          // 模型原话：能看出它是「写了一段描述没给 JSON」还是「根本没回」。
+          rawFails: Array.isArray(result.rawFails) ? result.rawFails : [],
         }, null, 2));
       } catch { /* 写不了也不影响她 */ }
       return state;
@@ -3476,9 +3484,10 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const renAs = String(q.get('as') ?? '').trim().slice(0, MAX_NAME);
       const sendSt = q.get('sendst');
       const biliTest = q.get('bilitest');
+      const gameTest = String(q.get('gametest') || '').trim().slice(0, 32);
       const novelFillQ = q.get('novelfill');
       let panelNote = '';
-      if ((at || pinId || forgetId || restoreId || unsupersedeId || qzDelete || qzTest || qzCheck || sendImg || renMd5 || sendSt || biliTest || novelFillQ) && !sameSiteOnly(req)) {
+      if ((at || pinId || forgetId || restoreId || unsupersedeId || qzDelete || qzTest || qzCheck || sendImg || renMd5 || sendSt || biliTest || gameTest || novelFillQ) && !sameSiteOnly(req)) {
         return '跨站请求被拒绝：面板上的操作只接受本页点击。';
       }
       if (at) {
@@ -3523,6 +3532,16 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       if (biliTest) {
         enqueue(() => playBilibiliIfBored());
         panelNote = '让她刷 B 站去了（看日志 / bilibili.json）';
+      }
+      // 让她现在试玩一局指定游戏（调试用，跳过「该不该玩」的闸门）：看 game.json / game-debug.json。
+      if (gameTest) {
+        const g = games.find((x) => x.id === gameTest);
+        if (config.game?.enabled !== true) panelNote = '游戏没开，先把 config.game.enabled 改成 true';
+        else if (!g) panelNote = `目录里没有「${gameTest}」这个游戏`;
+        else {
+          enqueue(() => runGame(now(), { forceId: gameTest }));
+          panelNote = `让她试玩《${g.title}》去了（看 game.json / game-debug.json）`;
+        }
       }
       // 回填读书档案：把当前这本最近 N 章的正文和剧情笔记补进本机（看日志里的计数）。
       if (novelFillQ) {
@@ -3656,7 +3675,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     log.info?.(`qq-companion：面板 ${panelUrl}`);
   } catch { /* 诊断日志失败不影响启动 */ }
 
-  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load() }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => readNovelIfBored(), think: () => thinkIfBored(), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec), fill: (n = 40) => novelFill({ n }) }, game: { state: () => readGameState(), play: () => playGameIfBored(), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, bilibili: { state: () => readBiliState(), play: () => playBilibiliIfBored(), line: () => biliRecordLine(readBiliState(), now()) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
+  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load() }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => readNovelIfBored(), think: () => thinkIfBored(), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec), fill: (n = 40) => novelFill({ n }) }, game: { state: () => readGameState(), play: () => playGameIfBored(), test: (id) => enqueue(() => runGame(now(), { forceId: String(id || '') })), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, bilibili: { state: () => readBiliState(), play: () => playBilibiliIfBored(), line: () => biliRecordLine(readBiliState(), now()) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
 }
 
 function loadConfig(file, log) {

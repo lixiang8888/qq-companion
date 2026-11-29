@@ -230,4 +230,18 @@ test('看屏一步都没动：不记账，也不写「玩了一局」的假事�
   assert.equal(dbg.game, 'lights');
   assert.ok(['done', 'cap', 'timeout'].includes(dbg.reason), `实际 ${dbg.reason}`);
   assert.ok(dbg.decisions >= 1);
+  assert.ok(Array.isArray(dbg.rawFails), '失败时把模型原话留下来');
+});
+
+// 2026-11-29：要能「让模型现在就玩一下点灯」——面板 ?gametest= 走这条路，跳过该不该玩的闸门。
+test('试玩入口：跳过闸门直接玩指定游戏；不存在的 id 不记账', async () => {
+  const { host, calls } = setup(); // 没 tick、没 say：正常闸门不会放行
+  const st = await host.game.test('fake');
+  assert.equal(calls.open.length, 1, '强制试玩应该真的开');
+  assert.equal(st.last.game, 'fake');
+  assert.equal(st.plays, 1);
+  const before = calls.open.length;
+  const st2 = await host.game.test('no-such-game');
+  assert.equal(calls.open.length, before, '目录里没有的游戏不开浏览器');
+  assert.equal(st2.last.game, 'fake', '状态不变');
 });

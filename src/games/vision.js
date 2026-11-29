@@ -129,6 +129,7 @@ export async function runVisionSession(game, {
   let reason = '';
   let seeErrors = 0;
   let lastSeeError = '';
+  const rawFails = [];
 
   await browser.evaluate(`(() => {
     try { if (window.WG && window.WG.setLang) window.WG.setLang('zh'); } catch (e) {}
@@ -154,8 +155,14 @@ export async function runVisionSession(game, {
     let parsed = null;
     for (let tries = 0; tries < 2 && !parsed; tries += 1) {
       try {
-        const reply = await see({ dataUrl: shot.dataUrl, prompt });
+        // 第二次追问时把要求收得更死：看图模型很容易先写一段描述，忘了 JSON。
+        const askPrompt = tries === 0 ? prompt : `${prompt}\n\n（上一次没按格式回。这次只回那一行 JSON，不要任何解释。）`;
+        const reply = await see({ dataUrl: shot.dataUrl, prompt: askPrompt });
         parsed = parseVisionAction(reply);
+        if (!parsed && reply && rawFails.length < 2) {
+          const raw = String(reply).replace(/\s+/g, ' ').slice(0, 200);
+          if (!rawFails.includes(raw)) rawFails.push(raw);
+        }
       } catch (e) {
         seeErrors += 1;
         lastSeeError = String(e?.message || e).slice(0, 120);
@@ -226,6 +233,7 @@ export async function runVisionSession(game, {
     reason,
     seeErrors,
     lastSeeError,
+    rawFails,
     victory: Boolean(done),
     facts: bits.join('，'),
     observations: looks,

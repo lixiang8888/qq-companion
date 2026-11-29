@@ -100,6 +100,38 @@ test('看屏一局：看懂但一直没动作，报「步数到上限」——�
   assert.match(out.facts, /步数到上限了/);
 });
 
+test('看屏一局：第一次只写描述没给 JSON → 追问一次，第二次给了就照做', async () => {
+  const browser = fakeBrowser({ doneAfter: 1 });
+  const prompts = [];
+  let asked = 0;
+  const out = await runVisionSession(GAME, {
+    browser,
+    see: async ({ prompt }) => {
+      asked += 1;
+      prompts.push(prompt);
+      return asked === 1 ? '画面里有一盏亮着的灯，下面还有几排格子。' : '{"look":"看到一盏亮着的灯","action":{"kind":"click","x":10,"y":20}}';
+    },
+    maxMinutes: 5, maxDecisions: 10, stepMs: 1,
+    now: (() => { let t = 1000; return () => { t += 100; return t; }; })(),
+  });
+  assert.equal(out.clicks, 1, '追问之后应该点下去');
+  assert.equal(out.rawFails.length, 1, '第一次的模型原话要留下来');
+  assert.match(prompts[1], /只回那一行 JSON/);
+});
+
+test('看屏一局：一直只写描述 → 记下原话，不假装点过', async () => {
+  const browser = fakeBrowser({ doneAfter: 99 });
+  const out = await runVisionSession(GAME, {
+    browser,
+    see: async () => '画面里有一盏亮着的灯。',
+    maxMinutes: 5, maxDecisions: 1, stepMs: 1,
+    now: (() => { let t = 1000; return () => { t += 100; return t; }; })(),
+  });
+  assert.equal(out.clicks, 0);
+  assert.equal(out.rawFails.length, 1, '原话只留一条就够定位；同一条不用重复记');
+  assert.match(out.rawFails[0], /画面里有一盏亮着的灯/);
+});
+
 test('看屏一局：看图接口挂了就收摊，不记成玩过', async () => {
   const browser = fakeBrowser({ doneAfter: 99 });
   let asked = 0;
