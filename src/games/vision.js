@@ -66,16 +66,18 @@ export function parseVisionAction(reply = '') {
   return null;
 }
 
-/** 这一眼要它做什么：把画面、规则和「一次一步」说清。 */
+/** 这一眼要它做什么：把画面、规则和「一次一步」说清。
+ *  2026-11-29 实测：deepseek-flash 在点灯截图上偶发把 max_tokens 全花在思考上
+ *  （finish_reason=length、content 空）。所以这里**不要**描述和分析，只要一个动作。 */
 export function visionPrompt({ game = {}, width = 0, height = 0, recent = [] } = {}) {
   const lines = [
     '你在替她玩一个网页小游戏。',
     `游戏：《${game.title}》——${game.summary || '一个小游戏'}`,
     `操作：${game.controls || '看画面决定'}。`,
     `下面这张是当前画面，尺寸 ${width}×${height} 像素（左上角是 0,0）。`,
-    '先看一眼，用一句中文说清现在最关键的状态，再决定下一步做什么。',
+    '不要写分析过程、不要描述画面细节：看一眼，直接给下一步动作。',
     '只回一个 JSON，不要代码围栏、不要解释：',
-    '{"look":"她现在看到什么（不超过 40 字）","action":{"kind":"click","x":0,"y":0}}',
+    '{"look":"一句话说现在最关键的事（不超过 20 字）","action":{"kind":"click","x":0,"y":0}}',
     'action 只能是这四种：',
     '  {"kind":"click","x":数字,"y":数字}  点画面上的这个坐标',
     '  {"kind":"key","key":"ArrowLeft"}     方向键 / Space / Enter',

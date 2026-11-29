@@ -1744,9 +1744,12 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           browser, progress: state.library?.[game.id] || {}, now, sleep, log,
           maxMinutes: vd.maxMinutes, maxDecisions: vd.maxDecisions, stepMs: vd.stepMs,
           see: async ({ dataUrl, prompt }) => {
-            // 3000 而不是 1200：这是推理模型，思考先吃预算；1200 时 content 可能是空的，
-            // 表现就是「看一眼失败」×2 → 一个动作都没有（2026-11-28 点灯 0 步事故的高度可疑项）。
-            const r = await describeImage({ dataUrl, prompt, key, fetchImpl, timeoutMs: 60000, maxTokens: 3000 });
+            // 8000 + 120s：deepseek-flash 是推理模型，思考先吃 token。2026-11-29 真机
+            // 点灯一局在 3000/6000 上都会偶发 finish_reason=length（正文空）；
+            // 8000 起步、describeImage 还会自动再翻倍到 16000。
+            const r = await describeImage({
+              dataUrl, prompt, key, fetchImpl, timeoutMs: 120000, maxTokens: 8000,
+            });
             if (!r?.ok) throw new Error(r?.reason || '看图失败');
             return String(r.text || '');
           },
