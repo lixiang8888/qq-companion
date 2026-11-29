@@ -141,10 +141,31 @@ test('看屏一局：看图接口挂了就收摊，不记成玩过', async () =>
     maxMinutes: 5, maxDecisions: 5, stepMs: 1,
     now: (() => { let t = 1000; return () => { t += 100; return t; }; })(),
   });
-  assert.equal(asked, 2, '看一眼失败再试一次');
+  // 每步两次重试；连错 4 次才收摊（第 2 步结束）。偶发一次不该掐掉整局。
+  assert.equal(asked, 4, '两步各试两次后收摊');
   assert.equal(out.reason, 'error');
-  assert.equal(out.decisions, 0);
-  assert.equal(out.seeErrors, 2);
+  assert.equal(out.seeErrors, 4);
+  assert.equal(out.decisions, 2, '失败的一步也算走过');
   assert.match(out.lastSeeError, /HTTP 500/);
+  assert.ok(out.errorNotes.includes('HTTP 500'));
   assert.match(out.facts, /看屏出错/);
+});
+
+test('看屏一局：偶发一次看屏失败，下一步还能接着玩，不掐整局', async () => {
+  const browser = fakeBrowser({ doneAfter: 3 });
+  let asked = 0;
+  const out = await runVisionSession(GAME, {
+    browser,
+    see: async () => {
+      asked += 1;
+      if (asked === 1) throw new Error('HTTP 429');
+      return '{"look":"看到一盏亮着的灯","action":{"kind":"click","x":10,"y":20}}';
+    },
+    maxMinutes: 5, maxDecisions: 10, stepMs: 1,
+    now: (() => { let t = 1000; return () => { t += 100; return t; }; })(),
+  });
+  assert.equal(out.seeErrors, 1);
+  assert.equal(out.reason, 'done', '没被一次失败掐掉');
+  assert.ok(out.clicks >= 1, '后面还在点');
+  assert.ok(out.decisions >= 2);
 });

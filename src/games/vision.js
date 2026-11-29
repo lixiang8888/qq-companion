@@ -129,7 +129,9 @@ export async function runVisionSession(game, {
   let reason = '';
   let seeErrors = 0;
   let lastSeeError = '';
+  let consecutiveSeeErrors = 0;
   const rawFails = [];
+  const errorNotes = [];
 
   await browser.evaluate(`(() => {
     try { if (window.WG && window.WG.setLang) window.WG.setLang('zh'); } catch (e) {}
@@ -153,23 +155,35 @@ export async function runVisionSession(game, {
     }
     const prompt = visionPrompt({ game, width: shot.width, height: shot.height, recent: looks });
     let parsed = null;
-    for (let tries = 0; tries < 2 && !parsed; tries += 1) {
+    let stepFailed = false;
+    for (let tries = 0; tries < 2 && !parsed && !stepFailed; tries += 1) {
       try {
         // 第二次追问时把要求收得更死：看图模型很容易先写一段描述，忘了 JSON。
         const askPrompt = tries === 0 ? prompt : `${prompt}\n\n（上一次没按格式回。这次只回那一行 JSON，不要任何解释。）`;
         const reply = await see({ dataUrl: shot.dataUrl, prompt: askPrompt });
         parsed = parseVisionAction(reply);
+        consecutiveSeeErrors = 0;
         if (!parsed && reply && rawFails.length < 2) {
           const raw = String(reply).replace(/\s+/g, ' ').slice(0, 200);
           if (!rawFails.includes(raw)) rawFails.push(raw);
         }
       } catch (e) {
         seeErrors += 1;
+        consecutiveSeeErrors += 1;
         lastSeeError = String(e?.message || e).slice(0, 120);
-        if (tries === 0) { log?.warn?.(`《${game.title}》看一眼失败（${e.message}），再来一次`); continue; }
-        log?.warn?.(`《${game.title}》看一眼失败（${e.message}），收摊`);
-        reason = 'error';
+        if (errorNotes.length < 4 && !errorNotes.includes(lastSeeError)) errorNotes.push(lastSeeError);
+        if (tries === 0) { log?.warn?.(`《${game.title}》看一眼失败（${e.message}），等一下再来一次`); await sleep(2000); continue; }
+        log?.warn?.(`《${game.title}》看一眼失败（${e.message}），这一步跳过`);
+        stepFailed = true;
       }
+    }
+    if (stepFailed) {
+      decisions += 1;
+      actions.push({ at: now(), note: '这一步没看成', look: '' });
+      // 连续看屏失败 4 次才收摊：偶发一次（限流/超时）不该把整局掐掉——2026-11-29 点灯第 9 步就踩到了。
+      if (consecutiveSeeErrors >= 4) { reason = 'error'; break; }
+      await sleep(Math.max(3000, Number(stepMs) || 0) * 2);
+      continue;
     }
     if (reason === 'error') break;
     if (!parsed) {
@@ -217,7 +231,7 @@ export async function runVisionSession(game, {
   if (meta && Number(meta.moves) >= 0) bits.push(`游戏记了 ${Number(meta.moves)} 步`);
   bits.push(done ? '这一局玩完了'
     : quit ? '她自己不想玩了'
-      : reason === 'error' ? '看屏出错，这局没玩成'
+      : reason === 'error' ? (decisions > 0 ? '看到一半看屏出错，停了' : '看屏出错，这局没玩成')
         : reason === 'timeout' ? '时间到了还没玩完'
           : '步数到上限了，还没玩完');
   return {
@@ -234,6 +248,7 @@ export async function runVisionSession(game, {
     seeErrors,
     lastSeeError,
     rawFails,
+    errorNotes,
     victory: Boolean(done),
     facts: bits.join('，'),
     observations: looks,
