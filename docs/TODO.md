@@ -126,6 +126,12 @@
       （最多两条、去重）写进 `game-debug.json` 的 `rawFails`。
       **待办**：重启 DSH 后点一次「试玩点灯」，看 `game.json` 有没有真实点击数、
       `game-debug.json` 有没有 `rawFails`/`lastSeeError`，据此定根因再修。
+    - **2026-11-29 21:47 修复验证通过**：同一天第三局，模型 **7 次点击、HUD 记 6 步、
+      5 分钟通关**（`victory: true` / `reason: done`），没有 `game-debug.json`；
+      `library.lightsout` 变成 plays 7 / wins 1，面板写「点灯（赢过 1 次）」。
+      根因确认是 `finish_reason=length`（思考把预算烧穿、正文空），修法三件：
+      提示词改成「别写分析、直接给动作」+ 预算 8000（失败自动 16000）+ 超时 120s。
+      以后再看屏游戏报 `error`，先查 `game-debug.json` 的 `lastSeeError`。
     - **2026-11-28 真机验过一半**：扫码登录成功但登录态没落盘——根因是浏览器用 `taskkill /F` 强杀，
       Chromium 来不及把 cookie 写回磁盘。已改成先发 `Browser.close` 优雅退出、最多等 3 秒再强杀，
       登录脚本关窗后还会重开无头浏览器自检（`tools/bili-login.mjs`）。修完重扫一次，自检通过。

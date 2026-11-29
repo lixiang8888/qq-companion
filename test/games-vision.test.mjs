@@ -30,6 +30,10 @@ test('给看图模型的提示：带游戏名、规则、画面尺寸、一次�
   assert.match(p, /1280×800/);
   assert.match(p, /一次只做一步/);
   assert.match(p, /上一眼灯亮着/);
+  // 2026-11-29：让它「先描述状态」会把思考预算烧穿（finish_reason=length、正文空），
+  // 提示词必须压着它「别写分析、直接给动作」。这条测试防回退。
+  assert.match(p, /不要写分析过程/);
+  assert.doesNotMatch(p, /先看一眼，用一句中文说清/);
   assert.equal(actionNote({ action: { kind: 'click', x: 3, y: 4 } }), '点了 (3,4)');
   assert.equal(actionNote({ action: { kind: 'key', key: 'Space' } }), '按了 Space');
 });
