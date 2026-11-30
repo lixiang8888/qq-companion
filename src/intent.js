@@ -230,7 +230,8 @@ export function promptLoopLines(loops = [], now = 0, { max = MAX_SHOWN } = {}) {
     if (l.kind === 'reply') return `[${l.id}] ${when} 他问了你「${l.text}」，你还没回`;
     if (l.kind === 'ask') return `[${l.id}] ${when} 你想知道「${l.text}」，还没问也没查`;
     if (l.kind === 'do') return `[${l.id}] ${when} 你想做：${l.text}`;
-    return `[${l.id}] ${when} 想跟他说：「${l.text}」`;
+    // 带出处（书名/游戏名）：她知道这个话头从哪来，开口时才交代得出由头。
+    return `[${l.id}] ${when} 想跟他说：「${l.text}」${l.label ? `（${l.label}）` : ''}`;
   });
 }
 
@@ -269,7 +270,8 @@ export function parseWant(reply) {
 
 /** 产后提示：读后感 / 局后感想共用这一行（可选，不想说就整行不写）。 */
 export const SHARE_PROMPT_LINE = '最后再加一行，可选——不想说就整行不写，不要写「无」：'
-  + '[想说:一句你真想跟他说的话，不超过 40 字]';
+  + '[想说:一句你真想跟他说的话，不超过 40 字；要带点由头，让他知道你在说哪件事'
+  + '（比如「刚看的那本书里…」「刚打完一局…」），别只写你心里那半句]';
 
 /** 念头层用：如果这会儿真想做一件具体的事（不是念头），写一行。 */
 export const WANT_PROMPT_LINE = '如果你这会儿真想做一件具体的事（不是念头），最后单独一行：'

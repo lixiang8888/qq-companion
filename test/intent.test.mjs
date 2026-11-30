@@ -6,7 +6,7 @@ import {
   INTENT_DEFAULTS, MAX_SHOWN, addLoop, bestRun, computeDrives, createIntents, deriveGoal, detectDone,
   detectSpoken, driveLine, dueLoops, expireDue, isOpen, looksLikeShell, makeLoop, markDropped, markMissed,
   markSpoken, mentions, openLoops, parseShare, parseWant, promptLoopLines, renderIntentBlock,
-  renderPromiseBlock, shareGate,
+  renderPromiseBlock, SHARE_PROMPT_LINE, shareGate,
 } from '../src/intent.js';
 
 const HOUR = 3600e3;
@@ -310,4 +310,10 @@ test('开口提示那几行带 id，她挑哪条都认得出', () => {
   assert.equal(lines.length, 1);
   assert.ok(lines[0].includes(l.id));
   assert.match(lines[0], /想跟他说/);
+  assert.match(lines[0], /《放开那个女巫》/, '带出处，她才交代得出由头');
+});
+
+test('读后感/局后感想那一行：要她带由头，别只写心里那半句', () => {
+  assert.match(SHARE_PROMPT_LINE, /由头/);
+  assert.match(SHARE_PROMPT_LINE, /\[想说:/);
 });

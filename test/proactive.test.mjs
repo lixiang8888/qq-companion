@@ -210,6 +210,15 @@ test('提示文本：她上一句还没人接，写给她看（免得又从头�
   assert.ok(!composePokePrompt({ clock: '13:00' }).includes('他还没回'));
 });
 
+test('提示文本：「有话说」要交代由头，不许把清单里的半句原样抄过去', () => {
+  const loopLines = ['[lt_x1] 今天 想跟他说：「闪电知道她爹这么牛吗」（《放开那个女巫》）'];
+  const t = composePokePrompt({ clock: '13:00', idle: '他已经 4 小时没跟你说话了', loopLines });
+  assert.match(t, /lt_x1/, '清单和挑法还在');
+  assert.match(t, /由头/, '要教她先说清从哪说起');
+  assert.match(t, /别把上面那行原样抄过去/, '真机上她抄过，发出去是没头没尾的半句');
+  assert.ok(!composePokePrompt({ clock: '13:00' }).includes('挑中了就当面说'), '没有话要说时不加这段');
+});
+
 test('读懂她的决定：JSON、裹在代码块里的 JSON、坏格式兜底', () => {
   assert.deepEqual(parsePokeReply('{"send":true,"message":"在干嘛"}'), { send: true, message: '在干嘛', search: '', doing: '', think: '' });
   const no = parsePokeReply('```json\n{"send":false,"waitMinutes":30,"reason":"睡了"}\n```');

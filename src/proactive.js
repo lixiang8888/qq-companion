@@ -363,13 +363,18 @@ export function composePokePrompt({ clock = '', idle = '', lastLine = '', hint =
     lines.push('【你手里还有件事没跟他说】');
     for (const l of loopLines.slice(0, 2)) lines.push(`- ${sanitizeSecrets(String(l)).slice(0, 100)}`);
     lines.push('要挑一件说的话，把那条前面的 id 填进 loopId；一条都不挑就不用发。');
+    // 真机上她直接把清单里那半句抄过去：「闪电知道她爹这么牛吗」「下回别掐表，让我凑到256」——
+    // 他刚不在，不知道她在看书还是打游戏，收到就是一句没头没尾的怪话。挑中之后要当面说成人话。
+    lines.push('挑中了就当面说：他刚才不在，不知道你在看书还是打游戏——开口先给个由头'
+      + '（「刚看了章书」「刚下了一局」），再把你想说的用你自己的话说完，一两句就够；'
+      + '他要是不知道你在说谁，就顺手交代半句。别把上面那行原样抄过去，也别只甩半截话让他猜。');
   }
   lines.push('要不要找他？他可能在忙、在睡，也可能这会儿就是不想说话——不说也完全没问题。');
   lines.push('要是你心里有个具体的疑问（外面的新闻、某个东西是什么），可以顺手查一下，加一个键："search":"你想查的那句话"。');
   lines.push('顺便说一句你接下来想干什么（不用装成上班通勤），和你心里那句话。');
   lines.push('只回一个 JSON，别的什么都不要：');
   lines.push('{"send":false,"waitMinutes":45,"reason":"一句话，为什么先不说","doing":"接下来想干什么，不想就留空","think":"心里那句话，二十字以内，可以留空"}');
-  lines.push('或者 {"send":true,"message":"你要发过去的那句话","loopId":"上面那行开头的 id","doing":"","think":""}');
+  lines.push('或者 {"send":true,"message":"你要发过去的那句话（带由头、像跟他随口聊天）","loopId":"上面那行开头的 id","doing":"","think":""}');
   lines.push('想查就再加一句：{"send":false,"waitMinutes":60,"reason":"…","doing":"","think":"","search":"湖州明天会下雨吗"}');
   return lines.join('\n');
 }
