@@ -33,7 +33,7 @@ import { createMailbox, DEFAULT_WINDOW_MS, mergeTexts } from './mailbox.js';
 import { applyInsights, composePrompt as insightsPrompt, createInsights, dueInsights, insightsLastAt, parseInsights, renderInsights, INSIGHT_TTL } from './insights.js';
 import { applySettle, applyThought, createImpulses, dueSettle, dueThought, IMPULSE_DEFAULTS, noteTry, parseSettle, parseThought, renderImpulses, repeatThought, settlePrompt, thoughtPrompt, topicOf } from './impulse.js';
 import {
-  INTENT_DEFAULTS, REPLY_TTL_MS, SHARE_PROMPT_LINE, WANT_PROMPT_LINE,
+  INTENT_DEFAULTS, INTENT_MAX, REPLY_TTL_MS, SHARE_PROMPT_LINE, WANT_PROMPT_LINE,
   addLoop, computeDrives, createIntents, deriveGoal, detectDone, detectSpoken, driveLine, dueLoops,
   expireDue, looksLikeShell, makeLoop, markDropped, markMissed, markSpoken, openLoops, parseShare,
   parseWant, promptLoopLines, renderIntentBlock, renderPromiseBlock, shareGate,
@@ -801,10 +801,12 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   const intentsCfg = () => ({ ...INTENT_DEFAULTS, ...(config.intents || {}) });
   const rhythmOn = () => config.rhythm?.enabled !== false;
   const rhythmCfg = () => ({ ...RHYTHM_DEFAULTS, ...(config.rhythm || {}) });
+  // 账本上限走配置（intents.maxLoops）：写死时读书一天几十条 tell 会把承诺账挤掉。
+  const addLoopCapped = (state, loop) => addLoop(state, loop, { max: Math.max(10, Number(intentsCfg().maxLoops) || INTENT_MAX) });
   /** 记一条 loop（没开就什么都不做）。 */
   function noteIntent(loop) {
     if (!intentsOn() || !loop) return '';
-    intentStore.save(addLoop(intentStore.load(), loop));
+    intentStore.save(addLoopCapped(intentStore.load(), loop));
     return loop.id;
   }
 
@@ -1097,7 +1099,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         for (const l of late) {
           st = markMissed(st, l.id, t);
           // 留一条「还没跟他说」的话：自己答应的事，没做到要认。
-          st = addLoop(st, makeLoop({
+          st = addLoopCapped(st, makeLoop({
             kind: 'tell', about: 'self', text: `说好「${l.text}」的那件事，没做到`,
             source: `missed:${l.id}`, weight: 0.7, now: t, expiresAt: t + 72 * 3600e3,
           }));
@@ -1112,7 +1114,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     if (intentsOn() && st.goalDay !== dayKeyOf(t)) {
       const goal = deriveGoal(st, { now: t, novel: novelStore.load(), game: readGameState() });
       if (goal) log.info?.(`她给自己定了个目标：${goal.text}`);
-      st = (goal ? addLoop(st, goal) : st);
+      st = (goal ? addLoopCapped(st, goal) : st);
       st = { ...st, goalDay: dayKeyOf(t) };
     }
     intentStore.save({ ...st, at: t });
@@ -1160,7 +1162,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const got = parseWant(text);
       const base = { ...intentStore.load(), planDay: day };
       if (got.want) {
-        intentStore.save(addLoop(base, makeLoop({
+        intentStore.save(addLoopCapped(base, makeLoop({
           kind: 'do', about: 'self', text: got.want, source: `plan:${day}`,
           weight: 0.4, now: t, expiresAt: t + 18 * 3600e3,
         })));
@@ -3012,7 +3014,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         source: `his:${Number(batch.last?.at) || now()}`, weight: 0.4, now: now(),
       });
       if (l) {
-        intentStore.save(markDropped(addLoop(intentStore.load(), l), l.id, now()));
+        intentStore.save(markDropped(addLoopCapped(intentStore.load(), l), l.id, now()));
         log.info?.(`她这次选择不回（「${hisClip.slice(0, 20)}」）`);
       }
       pokeStore.save(noteSaidByUser(pokeStore.load()));
@@ -3030,7 +3032,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         dueAt: t0 + act.deferMinutes * 60e3, expiresAt: t0 + REPLY_TTL_MS,
       });
       if (l) {
-        intentStore.save(addLoop(intentStore.load(), l));
+        intentStore.save(addLoopCapped(intentStore.load(), l));
         log.info?.(`她说晚点回（${act.deferMinutes} 分钟后）：记一条账`);
       }
     }
@@ -3073,7 +3075,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         if (promise) {
           const l = promiseLoop(promise, { now: t1 });
           if (l) {
-            intentStore.save(addLoop(intentStore.load(), l));
+            intentStore.save(addLoopCapped(intentStore.load(), l));
             log.info?.(`她答应了一件事：${promise.claim}`);
           }
         }

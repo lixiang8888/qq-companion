@@ -120,6 +120,7 @@ export function dueLoops(state = {}, now = 0) {
 /**
  * 记一条。同一 kind + 同一出处还没销账 → 合并（刷新正文/权重，不重复占位）。
  * 落盘只留最近 max 条；关掉的旧账留一点给面板和审计。
+ * 超上限先丢最旧的「想说」——承诺是欠下的账，不按件数淘汰（11-28 那句「明天说」就这样丢过）。
  */
 export function addLoop(state = {}, loop, { max = INTENT_MAX } = {}) {
   if (!loopIsValid(loop)) return state || createIntents();
@@ -142,7 +143,14 @@ export function addLoop(state = {}, loop, { max = INTENT_MAX } = {}) {
   } else {
     loops.push(loop);
   }
-  const open = loops.filter((l) => isOpen(l, loop.createdAt)).slice(-max);
+  // 从头丢非承诺的旧账，直到不超上限；承诺一条都不丢，哪怕上限被它撑破一点。
+  let over = loops.filter((l) => isOpen(l, loop.createdAt)).length - max;
+  const open = [];
+  for (const l of loops) {
+    if (!isOpen(l, loop.createdAt)) continue;
+    if (over > 0 && l.kind !== 'promise') { over -= 1; continue; }
+    open.push(l);
+  }
   const closed = loops.filter((l) => !isOpen(l, loop.createdAt)).slice(-20);
   return { ...(state || createIntents()), at: Number(loop.createdAt) || 0, loops: [...closed, ...open] };
 }

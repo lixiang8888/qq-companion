@@ -69,6 +69,19 @@ test('过期：想说/想做/没回会作废，答应过的不在这种过期里
   assert.equal(r.state.loops.find((l) => l.kind === 'promise').expiredAt, 0, '承诺不按时间作废');
 });
 
+test('账本满了先丢旧的「想说」；答应过的账不许被挤掉', () => {
+  let st = addLoop(createIntents(), makeLoop({
+    kind: 'promise', text: '回来给你讲', source: 'promise:1000', now: T0,
+  }));
+  // 读书一天几十条 tell，上限 3 也要让承诺活下来
+  for (let i = 0; i < 5; i += 1) {
+    st = addLoop(st, tell({ source: `novel:book:${i}`, text: `第 ${i} 章`, now: T0 + i }), { max: 3 });
+  }
+  const open = openLoops(st, T0 + 10);
+  assert.equal(open.length, 3, '超出上限的旧 tell 被丢掉');
+  assert.ok(open.some((l) => l.kind === 'promise'), '承诺被挤掉过一条真的（11-28），这里不许再丢');
+});
+
 test('销账之后不再是「开着」的，也不会再被选中', () => {
   const l = tell();
   let st = addLoop(createIntents(), l);
