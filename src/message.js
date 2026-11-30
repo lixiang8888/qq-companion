@@ -138,12 +138,26 @@ function hardSplit(unit, maxChars) {
 }
 
 /**
+ * 去掉她偶尔抄进回话里的时间标注。
+ *
+ * 上下文里为了让她知道「这句是什么时候说的」，历史消息前面会带「（今天 04:52）」这种标注
+ * （session.js 的 withStamps）。她偶尔会把括号原样抄进自己的话里——真机上出现过
+ * 「（今天 04:52）你哥这仗打得…」，他看不懂那是什么。标注是给模型看的，不是话的一部分。
+ * 只剥「日期词/日期 + 钟点」正好被括号包住这一种形状；她自然地说「七点就起了」不动。
+ */
+const DAY_STAMP = /[（(【\[]\s*(?:今天|昨天|前天|\d+\s*天前|\d+\s*周前|\d{1,2}月\d{1,2}日|\d{1,2}-\d{1,2})\s*\d{1,2}[:：]\d{2}\s*[）)】\]]/g;
+
+export function stripTimeStamps(text) {
+  return String(text ?? '').replace(DAY_STAMP, '').replace(/[ \t]{2,}/g, ' ').trim();
+}
+
+/**
  * 拆条：按换行拆，最多 max 条；超出上限的并到最后一条（不丢内容）。
  * 单条过长时按句末标点再拆，保证「不断句、不甩小作文」。
  * 真模型偶尔会吐一整段，直接发出去既不像人也会被风控盯上。
  */
 export function splitReply(text, { max = 4, maxChars = 300 } = {}) {
-  const raw = String(text || '')
+  const raw = stripTimeStamps(text)
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);

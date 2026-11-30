@@ -297,6 +297,15 @@ test('加了时间戳之后，模型看到的历史里真的有那 47 小时的�
   const sent = calls[0].messages;
   assert.match(sent[0].text, /（前天 21:44）/);
   assert.match(calls[0].system, /关于时间/, 'system 里要告诉她括号是什么');
+  assert.match(calls[0].system, /别把「（今天 04:52）」这种括号抄进句子里/, '还要禁止她把标注抄进回话（真机上抄过）');
+});
+
+test('她抄进来的时间标注在会话层就剥掉：历史里也不留，不然下一轮照着学', async () => {
+  const { complete } = fake({ reply: '（今天 04:52）你哥这仗打得' });
+  const s = createLocalSession({ complete, system: '', now: () => NOW });
+  const out = await s.prompt('p', '在吗');
+  assert.equal(out, '你哥这仗打得');
+  assert.equal(s.snapshot().history.at(-1).text, '你哥这仗打得', '历史里也不能留标注');
 });
 
 test('压缩的入参也带时间，摘要才不会把旧事洗成永远新鲜', async () => {

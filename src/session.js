@@ -4,6 +4,8 @@
 // 什么时候压、压掉什么、压完还留哪些，都会影响她说的话像不像同一个人。
 // 这里只依赖一个 complete({system, messages}) → string 的注入点，方便离线测。
 
+import { stripTimeStamps } from './message.js';
+
 // 摘要上限：太短会把「聊了这么多天」压成几句；太长每轮都在为旧账付费。
 export const DEFAULT_SUMMARY_MAX_CHARS = 1600;
 const SYSTEM_SUFFIX = '你正在和一个特定的人私下聊天。状态只影响语气，不要说出来。';
@@ -66,6 +68,7 @@ const MEMORY_PROTOCOL = `【关于记忆的规矩】
 const TIME_NOTE = `【关于时间】
 对话里某句前面带括号（比如「（昨天 21:44）」）的，那是那句话说的时刻；不带括号的就是紧接着上一句。
 说「刚刚」「今天」「昨天」之前先看那个括号——别把前天的事说成刚发生。
+那个括号是标注，不是话的一部分：你回他时别把「（今天 04:52）」这种括号抄进句子里。
 摘要里如果写着「今天/昨天/前天」，那是当时那天写的，现在别照抄——要说时间就直接说几月几号。`;
 
 /** 压缩摘要时把「今天是几号」写进提示：日期不能让模型自己推。 */
@@ -278,7 +281,7 @@ export function createLocalSession({
           messages: msgs.map(({ images, ...rest }) => rest),
         });
       }
-      const clean = String(reply ?? '').trim();
+      const clean = stripTimeStamps(String(reply ?? '').trim());
       // 空回复（被过滤、被掐断）不要写进历史：下一轮模型会看见一条空的「她说过的话」，
       // 只会让她更不会说话。留白就留白，由上层决定发不发。
       if (clean) {
@@ -305,7 +308,7 @@ export function createLocalSession({
         if (i >= 0) msgs[i] = { ...msgs[i], images: lastImages };
       }
       const reply = await complete({ system: systemOf(context), messages: msgs });
-      const clean = String(reply ?? '').trim();
+      const clean = stripTimeStamps(String(reply ?? '').trim());
       if (clean) {
         const at = now();
         if (history.at(-1)?.role === 'assistant') history[history.length - 1] = { role: 'assistant', text: clean, at };

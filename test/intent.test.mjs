@@ -110,6 +110,8 @@ test('注入块：最多两条、带时间和出处，没账就不写', () => {
   assert.match(text, /他问了你「在不在」，你还没回/);
   assert.equal(text.split('\n').filter((l) => l.startsWith('- ')).length, MAX_SHOWN, '不多不少，就两条');
   assert.match(text, /想不想说都行/);
+  assert.match(text, /今天/, '日期说出来');
+  assert.doesNotMatch(text, /\d{1,2}[:：]\d{2}/, '不喂精确到分的时间码（她会原样抄进回话）');
   // 到点之前不出现（还没到能说的时候）
   const later = addLoop(createIntents(), makeLoop({ kind: 'reply', text: '在吗', source: 'his:9', now: T0, dueAt: T0 + HOUR }));
   assert.equal(renderIntentBlock(later, T0), '');

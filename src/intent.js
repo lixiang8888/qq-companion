@@ -43,15 +43,20 @@ export const INTENT_DEFAULTS = {
 export const createIntents = () => ({ at: 0, loops: [] });
 
 const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
-const clock = (ms) => {
-  const d = new Date(Number(ms) || 0);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-};
+/**
+ * 这是哪天的账。只给粗粒度：精确到分只会让她把「今天 04:52」这种时间码抄进回话
+ * （真机上抄过），而「哪天想的」本来就够用。
+ */
 const whenOf = (ms, now) => {
   const d = new Date(Number(ms) || 0);
   const n = new Date(Number(now) || 0);
-  const same = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
-  return same ? `今天 ${clock(ms)}` : `${d.getMonth() + 1}月${d.getDate()}日 ${clock(ms)}`;
+  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((midnight(n) - midnight(d)) / 864e5);
+  if (days <= 0) return '今天';
+  if (days === 1) return '昨天';
+  if (days === 2) return '前天';
+  if (days < 7) return `${days} 天前`;
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
 };
 /** 稳定短 id：取整个 32 位哈希的 base36（不能截前缀——相邻哈希的高位是一样的，会撞）。 */
 function shortHash(s) {
