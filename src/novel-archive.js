@@ -346,12 +346,12 @@ export function searchChapters(dataDir, bookUrl, query, { limit = 2 } = {}) {
   return hits.slice(0, Math.max(1, Number(limit) || 2));
 }
 
-/** 查询里的人名/事有没有出现在章节标题或笔记里（比全正文匹配可靠，避免闲聊乱触发）。 */
+/** 查询里的人名/事有没有出现在章节标题或她那章的笔记里（比全正文匹配可靠，避免闲聊乱触发）。 */
 export function hasMetaMatch(dataDir, bookUrl, query) {
   const grams = queryGrams(query);
   if (!grams.length) return false;
   const state = loadArchive(dataDir, bookUrl);
-  const metas = state.chapters.map((c) => `${norm(c.title)}\n${norm(c.digest)}`).join('\n');
+  const metas = state.chapters.map((c) => `${norm(c.title)}\n${norm(c.digest)}\n${norm(c.plot)}`).join('\n');
   if (!metas) return false;
   return grams.some((g) => metas.includes(g));
 }

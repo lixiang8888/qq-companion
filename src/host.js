@@ -60,7 +60,7 @@ import { DEFAULTS as URGENT_DEFAULTS, noteNudge, shouldNudge } from './urgent.js
 import { composePokeReply, normalizePoke, parsePokeReaction, pokeFromMessage } from './poke.js';
 import { perceive } from './perceive.js';
 import { BORED_QUIET_MS, createNovel, isBored, mindLine, nextRead, noteRead, noteThought, novelLine, parseBookLookup, parseChapterNote, parseReadReport, parseReaction, planRead, PREFERRED_SOURCE, reactionEmotion, READ_MAX_CHARS, recentReactions, READ_SKIP_TRIES, READING_EMOTION_DAY_MAX, REREAD_MIN_ATTITUDE, shouldDrop, updateBook, chapterNotePrompt } from './novel.js';
-import { dropBook, finishBook, formatLoreRecall, formatRecall, loadLore, lorePromptBlock, recordChapter, recentChapters, searchBooks, searchLore, CHAPTER_KEEP as NOVEL_KEEP } from './novel-archive.js';
+import { dropBook, finishBook, formatLoreRecall, formatRecall, hasMetaMatch, loadLore, lorePromptBlock, recordChapter, recentChapters, searchBooks, searchLore, CHAPTER_KEEP as NOVEL_KEEP } from './novel-archive.js';
 import { fetchWeather, isStale, placeOf, weatherLine } from './weather.js';
 import { SCREEN_TTL, readScreen, sanitize, screenLine } from './screen.js';
 import { canSearch, factLine, latestFact, materialLines, noteSearch, search } from './search.js';
@@ -875,7 +875,19 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     return books;
   }
 
-  /** 他聊到书里的人和事：从她真读过的章节里翻原文/笔记；翻不到就不写。 */
+  /** 她现在读的这本：她自己记的那章真情节 + 当前大事件。聊剧情时给她事实，别让她现编。 */
+  function novelRecap(st = {}) {
+    const name = String(st.bookName || '').trim();
+    const title = String(st.title || '').trim();
+    if (!name || !title) return '';
+    const arc = st.bookUrl ? loadLore(dataDir, st.bookUrl).currentArc : null;
+    const lines = ['【你正在读的这本的剧情】（只按这里说；记不清就说记不清，别编书里没有的）', `· 《${name}》「${title}」`];
+    if (st.lastNote) lines.push(`  这章真发生的：${st.lastNote}`);
+    if (arc?.summary) lines.push(`  当前大事件「${arc.name}」：${arc.summary}`);
+    return lines.join('\n');
+  }
+
+  /** 他聊到书里的人和事、或要她讲讲剧情：翻真原文/笔记；翻不到就给她自己记的那章。 */
   function recallNovel(text = '') {
     try {
       const q = String(text || '').trim();
@@ -884,19 +896,26 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       if (!books.length) return '';
       const st = novelStore.load();
       const named = books.filter((b) => q.includes(b.name));
-      const generic = /书|小说|剧情|这章|那章|情节|主角|人物/.test(q);
       const targets = named.length
         ? named.slice(0, 2)
         : (st.bookUrl ? [{ bookUrl: st.bookUrl, name: String(st.bookName || '') }] : []);
       if (!targets.length) return '';
-      // 只有「书名 / 聊书的词 / 真翻到了内容」才翻；闲聊不乱塞。
-      const chapterHits = searchBooks(dataDir, targets, q, { limit: 1 });
-      const loreHits = targets
-        .flatMap((b) => searchLore(dataDir, b.bookUrl, q, { limit: 2 }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 2);
-      if (!named.length && !generic && !chapterHits.length && !loreHits.length) return '';
-      const recallText = [formatLoreRecall(loreHits), formatRecall(chapterHits)].filter(Boolean).join('\n');
+      // 他接着刚才聊书的话问「具体讲讲 / 翻翻看」也算在聊书：只认书名会漏掉最常见的追问。
+      const lastSaid = [...(session.snapshot().history || [])].reverse().find((m) => m.role === 'assistant')?.text || '';
+      const bookWord = /书|小说|剧情|情节|这章|那章|哪章|读到/.test(q);
+      const askWord = /讲|具体|翻|聊聊|发生|后来|接下来|然后|怎么回事|什么|啥/.test(q);
+      const followsBook = Boolean((st.bookName && lastSaid.includes(st.bookName)) || /书|小说|第\s*\d+\s*章/.test(lastSaid));
+      const plotTalk = /小说|剧情|情节|这章|那章|哪章|读到哪/.test(q) || (bookWord && askWord) || (followsBook && askWord);
+      // 原文只按「书名 / 标题和笔记里真出现过的人和事」翻：闲聊里的「可以」「具体」不该命中正文。
+      const content = named.length ? named : targets.filter((b) => hasMetaMatch(dataDir, b.bookUrl, q));
+      const chapterHits = content.length ? searchBooks(dataDir, content, q, { limit: 1 }) : [];
+      const loreHits = content.length
+        ? content.flatMap((b) => searchLore(dataDir, b.bookUrl, q, { limit: 2 }))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 2)
+        : [];
+      const recallText = [plotTalk ? novelRecap(st) : '', formatLoreRecall(loreHits), formatRecall(chapterHits)]
+        .filter(Boolean).join('\n');
       return recallText.length > 1000 ? `${recallText.slice(0, 999)}…` : recallText;
     } catch (e) {
       log.warn?.(`翻读书档案出错：${e.message}`);

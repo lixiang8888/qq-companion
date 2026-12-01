@@ -1,13 +1,15 @@
 // 她读书的剧情记忆：聊天按关键词翻出真原文、[书:找] 主动翻、旧章回填。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendChapter, loadLore, recentChapters } from '../src/novel-archive.js';
+import { appendChapter, loadLore, recentChapters, recordChapter } from '../src/novel-archive.js';
 import { createHost } from '../src/host.js';
 
 const quiet = { warn() {}, info() {}, error() {} };
+// 让她的回话提到书：测「她刚聊完书、他接着追问」这条路径。
+let bookReply = false;
 const T = new Date(2026, 0, 1, 12, 0, 0).getTime();
 const BOOK = { bookUrl: 'http://x/1', name: '放开那个女巫' };
 
@@ -32,6 +34,7 @@ function fakeCtx() {
         } else if (/【正文】/.test(all)) {
           text = '「罗兰」这名字一出，屋里都安静了。[读:触动 2 继续]';
         } else if (/这一回合做什么/.test(all)) text = '[等]';
+        else if (bookReply && /放开那个女巫/.test(all)) text = '刚看了章书，她还记得那段。';
         yield { type: 'text-delta', index: 0, text };
         yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0 } };
         yield { type: 'finish', reason: { kind: 'done' } };
@@ -126,6 +129,56 @@ test('聊别的事情：不乱塞小说内容', async () => {
     .map((m) => (m.content || []).map((x) => x.text || '').join(''))
     .join('\n'));
   assert.ok(!systems.some((s) => /你读过的书里真写了的/.test(s)));
+});
+
+test('她刚聊完书、他追问「具体讲讲」：把她自己记的那章真情节递过去', async () => {
+  const { dataDir, host, ctx } = setup();
+  bookReply = true;
+  try {
+    await say(host, '在吗');
+    const st = JSON.parse(readFileSync(join(dataDir, 'novel.json'), 'utf8'));
+    st.lastNote = '罗兰把转轮步枪拍在桌上，使者团当场安静。';
+    writeFileSync(join(dataDir, 'novel.json'), JSON.stringify(st));
+    const before = ctx.calls.length;
+    await say(host, '宝宝可以具体讲讲吗 我有点忘记了');
+    const systems = ctx.calls.slice(before).map((c) => (c.messages || []).filter((m) => m.role === 'system')
+      .map((m) => (m.content || []).map((x) => x.text || '').join(''))
+      .join('\n')).join('\n');
+    assert.match(systems, /你正在读的这本的剧情/, '追问剧情时要把她自己记的那章递过去');
+    assert.match(systems, /这章真发生的：罗兰把转轮步枪拍在桌上/, '内容要是真笔记，不是书评口气');
+  } finally {
+    bookReply = false;
+  }
+});
+
+test('聊剧情：直接要书名也能拿到真情节', async () => {
+  const { dataDir, host, ctx } = setup();
+  recordChapter(dataDir, {
+    ...BOOK, index: 2, title: '第三章 雷霆', at: T + 2,
+    digest: '罗兰用转轮步枪吓住了使者团。', plot: '使者团被压住。',
+    event: { name: '王都商人' }, arcSummary: '罗兰借雷霆的名头在王都做生意。',
+  });
+  const st = JSON.parse(readFileSync(join(dataDir, 'novel.json'), 'utf8'));
+  st.lastNote = '罗兰把转轮步枪拍在桌上，使者团当场安静。';
+  writeFileSync(join(dataDir, 'novel.json'), JSON.stringify(st));
+  const before = ctx.calls.length;
+  await say(host, '跟我聊聊《放开那个女巫》的剧情');
+  const systems = ctx.calls.slice(before).map((c) => (c.messages || []).filter((m) => m.role === 'system')
+    .map((m) => (m.content || []).map((x) => x.text || '').join(''))
+    .join('\n')).join('\n');
+  assert.match(systems, /这章真发生的：罗兰把转轮步枪拍在桌上/);
+  assert.match(systems, /当前大事件「王都商人」/, '大事件也给她，剧情才接得上');
+});
+
+test('闲聊里的「可以/具体」不再误翻正文', async () => {
+  const { host, ctx } = setup();
+  const before = ctx.calls.length;
+  await say(host, '宝宝可以具体讲讲吗');
+  const systems = ctx.calls.slice(before).map((c) => (c.messages || []).filter((m) => m.role === 'system')
+    .map((m) => (m.content || []).map((x) => x.text || '').join(''))
+    .join('\n')).join('\n');
+  assert.doesNotMatch(systems, /你读过的书里真写了的/);
+  assert.doesNotMatch(systems, /你正在读的这本的剧情/);
 });
 
 test('[书:找 关键词]：她自己翻读过的东西；找不到就直说', async () => {
