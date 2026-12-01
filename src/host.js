@@ -21,7 +21,7 @@ import { createCompanion } from './companion.js';
 import { dayKeyOf, initState, pushEmotion, settle } from './affect/core.js';
 import { moodLabel, stateLine } from './affect/inject.js';
 import { createCard, forget, maintain, notePrompted, rankForPrompt, remember, restore, selectForPrompt, stats as memoryStats } from './memory/card.js';
-import { addKnowledge, createSemantic, learnSemantic, renderSemantic } from './memory/semantic.js';
+import { addKnowledge, createSemantic, forgetSemantic, learnSemantic, renderSemantic } from './memory/semantic.js';
 import { createSkills, learnSkill, parseSkill, skillLines as gameSkillLines, skillStats } from './memory/skill.js';
 import { appendEvent, readEvents, searchEvents } from './memory/timeline.js';
 import { sanitizeSecrets } from './memory/sanitize.js';
@@ -3555,6 +3555,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const forgetId = q.get('forget');
       const restoreId = q.get('restore');
       const unsupersedeId = q.get('unsupersede');
+      const semanticForgetId = q.get('sforget');
       const qzDelete = q.get('qzdelete');
       const qzTest = q.get('qztest');
       const qzCheck = q.get('qzcheck');
@@ -3566,7 +3567,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const gameTest = String(q.get('gametest') || '').trim().slice(0, 32);
       const novelFillQ = q.get('novelfill');
       let panelNote = '';
-      if ((at || pinId || forgetId || restoreId || unsupersedeId || qzDelete || qzTest || qzCheck || sendImg || renMd5 || sendSt || biliTest || gameTest || novelFillQ) && !sameSiteOnly(req)) {
+      if ((at || pinId || forgetId || restoreId || unsupersedeId || semanticForgetId || qzDelete || qzTest || qzCheck || sendImg || renMd5 || sendSt || biliTest || gameTest || novelFillQ) && !sameSiteOnly(req)) {
         return '跨站请求被拒绝：面板上的操作只接受本页点击。';
       }
       if (at) {
@@ -3583,6 +3584,11 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         if (restoreId) card = restore(card, restoreId);
         if (unsupersedeId) card = undoSupersede(card, unsupersedeId);
         memoryStore.save(card);
+      }
+      // 他说的玩笑、已经改口的规矩：从语义记忆里删掉，别长期当真。
+      if (semanticForgetId) {
+        semanticStore.save(forgetSemantic(semanticStore.load(), semanticForgetId));
+        panelNote = '那条规矩已经删了';
       }
       // 表情改名：视觉模型起的名只是起个头，改对了她挑图才不会张冠李戴。
       if (renMd5 && renAs) {

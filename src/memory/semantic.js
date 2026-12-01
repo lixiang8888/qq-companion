@@ -7,7 +7,8 @@
 // 四条规矩（2026-12-01 用户拍板加）：
 //   1. 只从他真说出口的话里抽（source=said），或者系统里真发生过的（source=seen）；
 //   2. 每条都带 evidence（原话片段）。抽不出原话就不记——语义记忆最容易变成编造；
-//   3. 同一件事只留一条，后来的合并（不存五遍「不吃香菜」）；
+//   3. 同一件事只留一条，后来的合并（不存五遍「不吃香菜」）；改口了以最新说法为准
+//      （「我不吃香菜」→「我不喜欢香菜了」不能并存两条打架的）；
 //   4. 上限 SEMANTIC_MAX 条，满了先丢最不重要、最久没被想起的。
 //
 // 纯函数 + 注入时钟，状态由 host 落 semantics.json。
@@ -71,6 +72,37 @@ export function sameTopic(a, b) {
   return hit / Math.min(x.size, y.size) >= 0.6;
 }
 
+const TAIL = /[。！？!?，,、；;：:\s]+$/u;
+const PARTICLE = /[了啦啊吧呢的呗呀哦嘛着过来]+$/u;
+const cleanObject = (s) => clip(String(s || '').replace(TAIL, '').replace(PARTICLE, ''), SEMANTIC_TEXT_MAX);
+
+/** 偏好句里「对什么」：我不吃香菜 → 香菜。认不出就返回空串。 */
+export function objectOf(text = '') {
+  const s = clip(text, SEMANTIC_TEXT_MAX);
+  const allergy = /^[我他]对([^，。！？!?]{1,14}?)(?:过敏|不舒服)/u.exec(s);
+  if (allergy) return cleanObject(allergy[1]);
+  const head = /^[我他](?:其实|还是|现在|真的|很|挺|特别|太|不能|不爱|不|没)*/u.exec(s);
+  if (!head) return '';
+  const rest = s.slice(head[0].length);
+  const verb = /^(?:喜欢|爱吃|爱喝|爱看|爱听|讨厌|受不了|吃|喝|碰|接受)/u.exec(rest);
+  if (!verb) return '';
+  // 「喜欢吃香菜」「讨厌抽烟」里跟着的吃/喝不是对象本身
+  let obj = rest.slice(verb[0].length);
+  if (/^(?:喜欢|讨厌|受不了)$/u.test(verb[0])) obj = obj.replace(/^(?:吃|喝|看|听|玩)/u, '');
+  return cleanObject(obj);
+}
+
+/** 同一条记忆：偏好先认「对什么」是同一件东西，其它靠话题重合。 */
+function sameThing(r, got) {
+  if (r.kind !== got.kind) return false;
+  if (got.kind === 'preference') {
+    const a = objectOf(r.text);
+    const b = objectOf(got.text);
+    if (a && b && a === b) return true;
+  }
+  return sameTopic(r.text, got.text);
+}
+
 /**
  * 从他的原话里学规矩。同一件事合并，不重复占位。
  * @returns {{state: object, added: object[]}}
@@ -80,13 +112,15 @@ export function learnSemantic(state = {}, text = '', { now = 0, memoryId = '', i
   const next = { ...(state || createSemantic(t)), at: t, records: [...(state?.records || [])] };
   const added = [];
   for (const got of extractSemantic(text)) {
-    const i = next.records.findIndex((r) => sameTopic(r.text, got.text));
+    const i = next.records.findIndex((r) => sameThing(r, got));
     if (i >= 0) {
       const old = next.records[i];
+      // 同一件东西他改了口：以最新说法为准，别留两条「不吃」「喜欢」互相打架。
+      const flipped = got.kind === 'preference' && objectOf(got.text) && objectOf(got.text) === objectOf(old.text);
       next.records[i] = {
         ...old,
         // 后来的说法更长就用新的（「不吃香菜」→「不吃香菜和葱」）
-        text: got.text.length > String(old.text).length ? got.text : old.text,
+        text: flipped || got.text.length > String(old.text).length ? got.text : old.text,
         evidence: clip(got.evidence, SEMANTIC_EVIDENCE_MAX),
         lastSeenAt: t,
         hits: (Number(old.hits) || 0) + 1,
@@ -138,6 +172,14 @@ export function addKnowledge(state = {}, { text = '', evidence = '', now = 0, im
   };
   next.records.push(rec);
   return { state: pruneSemantic(next, t), added: rec };
+}
+
+/** 面板删一条：他说过的玩笑、已经不作数的规矩，得能手动清掉。 */
+export function forgetSemantic(state = {}, id = '') {
+  const key = String(id || '');
+  const base = state || createSemantic();
+  if (!key) return base;
+  return { ...base, records: (base.records || []).filter((r) => r.id !== key) };
 }
 
 /** 满了先丢最不重要的：重要度 + 被想起的次数 + 新近，低者先走。 */

@@ -27,6 +27,14 @@ test('面板：状态、人格、记忆、运行都在一页里', () => {
   assert.match(html, /小鲸鱼/);
 });
 
+test('面板：她学到的规矩能点「删掉」', () => {
+  const semantic = { records: [{ id: 's_abc', kind: 'preference', text: '他不吃香菜', evidence: '我不吃香菜' }] };
+  const html = renderPanel({ state: initState(T0), memory: createCard(T0), semantic, now: T0 });
+  assert.match(html, /她学到的/);
+  assert.match(html, /他不吃香菜/);
+  assert.match(html, /sforget=s_abc/);
+});
+
 test('面板：她最近在玩哪款、每款进度都能对上账本', () => {
   const game = {
     last: { game: 'lightsout', title: '点灯', facts: '玩了 3 分钟，点了 12 下，这一局玩完了', label: '闷', at: T0 },

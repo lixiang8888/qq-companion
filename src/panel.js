@@ -303,10 +303,12 @@ ${section('最近想起', recalls.length    ? `<ul>${recalls.map((r) => `<li><sp
 ${section('最近对话', chatText)}
 ${section('运行', `<p>网关：${escapeHtml(gateway)} · 会话 ${session.size ?? 0} 条（最近 ${session.keepHours ?? 0} 小时内的原话一句不压）· 已压缩 ${session.compactions ?? 0} 次 · 人格 ${escapeHtml(persona || '未设置')}</p><p class="dim">他那边：${escapeHtml(screenText)} · 表情：${escapeHtml(stickerText)}${escapeHtml(shotText)}${escapeHtml(novelText)}${escapeHtml(gameText)}${escapeHtml(biliText)}${novel?.bookName ? ' · <a href="?novelfill=40">回填读书档案</a>' : ''} · <a href="?gametest=lightsout">试玩点灯</a> · <a href="?gametest=pvz">试玩 PvZ</a> · <a href="?bilitest=1">让她刷 B 站</a></p>${session.lastError ? `<p class="dim">${session.lastError.resolvedAt ? `上次压缩失败（已恢复，${escapeHtml(new Date(session.lastError.resolvedAt).toLocaleTimeString())} 压成功过一次）` : '上次压缩失败'}：${escapeHtml(session.lastError.message)}</p>` : ''}`)}
 ${section('她学到的', (() => {
-  const rules = (semantic?.records || []).slice(-6).map((r) => r.text);
+  const rules = (semantic?.records || []).slice(-6);
   const played = (skills?.games || []).filter((g) => g.lessons);
   const events = (timeline || []).slice(-6).map((e) => `${new Date(e.at).toLocaleTimeString()} ${e.text}`);
-  const rulesText = rules.length ? rules.map((t) => escapeHtml(t)).join('、') : '<span class="dim">还没有</span>';
+  const rulesText = rules.length
+    ? rules.map((r) => `${escapeHtml(r.text)} <a href="?sforget=${encodeURIComponent(r.id)}">删掉</a>`).join('、')
+    : '<span class="dim">还没有</span>';
   const skillText = played.length ? played.map((g) => `${escapeHtml(g.title || g.id)} ${g.lessons} 条`).join('、') : '<span class="dim">还没有</span>';
   return `<p>语义记忆（他定的规矩/偏好，共 ${(semantic?.records || []).length} 条）：${rulesText}</p>`
     + `<p>技能记忆（游戏打法，共 ${skills?.total ?? 0} 条）：${skillText}</p>`

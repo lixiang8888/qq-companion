@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SEMANTIC_MAX, addKnowledge, createSemantic, extractSemantic, learnSemantic, pruneSemantic,
-  renderSemantic, sameTopic, selectSemantic,
+  SEMANTIC_MAX, addKnowledge, createSemantic, extractSemantic, forgetSemantic, learnSemantic, objectOf,
+  pruneSemantic, renderSemantic, sameTopic, selectSemantic,
 } from '../src/memory/semantic.js';
 
 const at = (d, h, m = 0) => new Date(2026, 10, d, h, m, 0).getTime();
@@ -84,4 +84,41 @@ test('上限：满了丢最旧的，新学的不丢', () => {
 test('同一件事的朴素判断（二元组重合度）', () => {
   assert.equal(sameTopic('他不吃香菜', '我不吃香菜'), true);
   assert.equal(sameTopic('他不吃香菜', '他喜欢猫'), false);
+});
+
+test('对什么：偏好句里取对象，「喜欢吃」的吃不是对象', () => {
+  assert.equal(objectOf('他不吃香菜'), '香菜');
+  assert.equal(objectOf('他不喜欢香菜了'), '香菜');
+  assert.equal(objectOf('他讨厌吃香菜。'), '香菜');
+  assert.equal(objectOf('他受不了烟味'), '烟味');
+  assert.equal(objectOf('他对花生过敏'), '花生');
+  assert.equal(objectOf('《点灯》：点一盏会翻转自己和上下左右'), '');
+});
+
+test('改口：同一件东西以最新说法为准，不并存两条打架的', () => {
+  let s = learnSemantic(createSemantic(NOW), '我不吃香菜。', { now: at(8, 10), memoryId: 'm1' }).state;
+  s = learnSemantic(s, '我不喜欢香菜了。', { now: at(9, 10), memoryId: 'm2' }).state;
+  assert.equal(s.records.length, 1, '同一件东西只留一条');
+  assert.equal(s.records[0].text, '他不喜欢香菜了。');
+  assert.equal(s.records[0].evidence, '我不喜欢香菜了。');
+  const hit = selectSemantic(s, { query: '晚上吃香菜吗', now: NOW });
+  assert.match(hit.text, /不喜欢香菜/);
+  assert.doesNotMatch(hit.text, /不吃香菜/, '旧的「不吃」不能还挂着');
+});
+
+test('改口：说回喜欢也只剩最新那条', () => {
+  let s = learnSemantic(createSemantic(NOW), '我不吃香菜。', { now: at(8, 10) }).state;
+  s = learnSemantic(s, '我喜欢吃香菜。', { now: at(9, 10) }).state;
+  assert.equal(s.records.length, 1);
+  assert.match(s.records[0].text, /喜欢吃香菜/);
+});
+
+test('删掉一条：玩笑被记成规矩了，面板能清掉', () => {
+  let s = learnSemantic(createSemantic(NOW), '我不吃香菜。', { now: NOW }).state;
+  s = learnSemantic(s, '我讨厌烟味。', { now: NOW }).state;
+  const id = s.records.find((r) => /香菜/.test(r.text)).id;
+  const after = forgetSemantic(s, id);
+  assert.equal(after.records.length, 1);
+  assert.equal(after.records.some((r) => /香菜/.test(r.text)), false);
+  assert.equal(forgetSemantic(s, '').records.length, 2, '空 id 不删东西');
 });

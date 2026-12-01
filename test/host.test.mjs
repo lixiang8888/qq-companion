@@ -526,6 +526,22 @@ test('面板操作：忘记一条、置顶一条、再找回', async () => {
   assert.equal(live().find((r) => r.id === b.id).pinned, true);
 });
 
+test('面板操作：玩笑被记成规矩了，也能删掉', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-sforget-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9' } }));
+  const ctx = fakeCtx();
+  const host = createHost(ctx, { dataDir, now: () => 0, log: quiet, autoStart: false });
+  await host.memory.block({ text: '我不吃香菜', userId: '42' });
+  const [rec] = host.memory.semantic().records;
+  assert.ok(rec, '他说的话先被学成了一条规矩');
+  const panel = ctx.routes.find((r) => r.path.endsWith('/panel'));
+  const call = async (url) => { let out = ''; await panel.handler({ url }, { setHeader() {}, end: (s) => { out = s; } }); return out; };
+  const html = await call('/qq-companion/api/panel');
+  assert.match(html, new RegExp(`sforget=${rec.id}`), '面板上要给出删掉的入口');
+  await call(`/qq-companion/api/panel?sforget=${rec.id}`);
+  assert.equal(host.memory.semantic().records.length, 0, '删掉之后不再当真');
+});
+
 test('面板操作：跨站请求一律拒绝（写操作挂在 GET 上）', async () => {
   const { ctx, host } = setup();
   await host.memory.block({ text: '他喜欢猫', userId: '42' });
