@@ -38,6 +38,13 @@ test('给看图模型的提示：带游戏名、规则、画面尺寸、一次�
   assert.equal(actionNote({ action: { kind: 'key', key: 'Space' } }), '按了 Space');
 });
 
+test('技能记忆：以前记下的打法只在这款游戏的提示里出现', () => {
+  const p = visionPrompt({ game: GAME, width: 1280, height: 800, skills: ['先按行从上往下消', '别碰角'] });
+  assert.match(p, /她以前记下的打法/);
+  assert.match(p, /先按行从上往下消/);
+  assert.doesNotMatch(visionPrompt({ game: GAME, width: 1280, height: 800 }), /她以前记下的打法/);
+});
+
 function fakeBrowser({ doneAfter = 1 } = {}) {
   const calls = { evals: [], clicks: [], keys: [] };
   let doneChecks = 0;

@@ -42,7 +42,7 @@ function section(title, body) {
 /**
  * @param {{state: object, memory: object, gateway: string, session: object, persona: string, config: object, now: number}} o
  */
-export function renderPanel({ state, memory, recalls = [], gateway = 'unknown', session = {}, history = [], checks = [], persona = '', config = {}, life = null, diaries = [], budget = null, alive = null, insights = null, impulses = null, qzone = null, proactive = null, weather = null, facts = null, screen = null, stickers = null, behavior = null, perception = null, novel = null, game = null, bilibili = null, intents = null, rhythm = null, drives = null, now = Date.now() } = {}) {
+export function renderPanel({ state, memory, recalls = [], gateway = 'unknown', session = {}, history = [], checks = [], persona = '', config = {}, life = null, diaries = [], budget = null, alive = null, insights = null, impulses = null, qzone = null, proactive = null, weather = null, facts = null, screen = null, stickers = null, behavior = null, perception = null, novel = null, game = null, bilibili = null, intents = null, rhythm = null, drives = null, semantic = null, skills = null, timeline = [], now = Date.now() } = {}) {
   const cfg = config || {};
   const conn = cfg.onebot || {};
   const screenText = !cfg.screen?.enabled
@@ -302,6 +302,16 @@ ${section('最近想起', recalls.length    ? `<ul>${recalls.map((r) => `<li><sp
     : '<p class="dim">还没有聊过</p>')}
 ${section('最近对话', chatText)}
 ${section('运行', `<p>网关：${escapeHtml(gateway)} · 会话 ${session.size ?? 0} 条（最近 ${session.keepHours ?? 0} 小时内的原话一句不压）· 已压缩 ${session.compactions ?? 0} 次 · 人格 ${escapeHtml(persona || '未设置')}</p><p class="dim">他那边：${escapeHtml(screenText)} · 表情：${escapeHtml(stickerText)}${escapeHtml(shotText)}${escapeHtml(novelText)}${escapeHtml(gameText)}${escapeHtml(biliText)}${novel?.bookName ? ' · <a href="?novelfill=40">回填读书档案</a>' : ''} · <a href="?gametest=lightsout">试玩点灯</a> · <a href="?gametest=pvz">试玩 PvZ</a> · <a href="?bilitest=1">让她刷 B 站</a></p>${session.lastError ? `<p class="dim">${session.lastError.resolvedAt ? `上次压缩失败（已恢复，${escapeHtml(new Date(session.lastError.resolvedAt).toLocaleTimeString())} 压成功过一次）` : '上次压缩失败'}：${escapeHtml(session.lastError.message)}</p>` : ''}`)}
+${section('她学到的', (() => {
+  const rules = (semantic?.records || []).slice(-6).map((r) => r.text);
+  const played = (skills?.games || []).filter((g) => g.lessons);
+  const events = (timeline || []).slice(-6).map((e) => `${new Date(e.at).toLocaleTimeString()} ${e.text}`);
+  const rulesText = rules.length ? rules.map((t) => escapeHtml(t)).join('、') : '<span class="dim">还没有</span>';
+  const skillText = played.length ? played.map((g) => `${escapeHtml(g.title || g.id)} ${g.lessons} 条`).join('、') : '<span class="dim">还没有</span>';
+  return `<p>语义记忆（他定的规矩/偏好，共 ${(semantic?.records || []).length} 条）：${rulesText}</p>`
+    + `<p>技能记忆（游戏打法，共 ${skills?.total ?? 0} 条）：${skillText}</p>`
+    + `<p class="dim">全量事件账（最新）：${events.length ? events.map((t) => escapeHtml(t)).join(' · ') : '还没有'}</p>`;
+})())}
 ${section('表情', `${stickerGrid}${stickerLastText}${stickers?.note ? `<p class="dim">${escapeHtml(stickers.note)}</p>` : ''}<p class="dim">名字是随便起的，不对就直接改——她只会照着名字挑。</p>`)}
 ${section('钱包', moneyText)}
 ${section('设置', `<form method="post" action="config">

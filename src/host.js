@@ -21,6 +21,9 @@ import { createCompanion } from './companion.js';
 import { dayKeyOf, initState, pushEmotion, settle } from './affect/core.js';
 import { moodLabel, stateLine } from './affect/inject.js';
 import { createCard, forget, maintain, notePrompted, rankForPrompt, remember, restore, selectForPrompt, stats as memoryStats } from './memory/card.js';
+import { addKnowledge, createSemantic, learnSemantic, renderSemantic } from './memory/semantic.js';
+import { createSkills, learnSkill, parseSkill, skillLines as gameSkillLines, skillStats } from './memory/skill.js';
+import { appendEvent, readEvents, searchEvents } from './memory/timeline.js';
 import { sanitizeSecrets } from './memory/sanitize.js';
 import { search as memorySearch } from './memory/search.js';
 import { parsePerception } from './perception/slots.js';
@@ -235,6 +238,10 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
 
   const store = createJsonStore(join(dataDir, 'affect.json'), { defaults: () => initState(now()), log: (m) => log.warn?.(m) });
   const memoryStore = createJsonStore(join(dataDir, 'memory.json'), { defaults: () => createCard(now()), log: (m) => log.warn?.(m) });
+  // 语义记忆：从他嘴里学到的长期规矩/偏好（记忆卡存「发生了什么」，这里存「以后都算数的」）。
+  const semanticStore = createJsonStore(join(dataDir, 'semantics.json'), { defaults: () => createSemantic(now()), log: (m) => log.warn?.(m) });
+  // 技能记忆：她玩出来、能带到下一局的打法，和那局真实输赢绑在一起。
+  const skillStore = createJsonStore(join(dataDir, 'skills.json'), { defaults: () => createSkills(now()), log: (m) => log.warn?.(m) });
   const pokeStore = createJsonStore(join(dataDir, 'proactive.json'), { defaults: () => ({}), log: (m) => log.warn?.(m) });
   const sessionStore = createJsonStore(join(dataDir, 'session.json'), { defaults: () => ({}), log: (m) => log.warn?.(m) });
   const lifeStore = createJsonStore(join(dataDir, 'life.json'), { defaults: () => createLife(now()), log: (m) => log.warn?.(m) });
@@ -357,6 +364,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 只读的检索不会让她记得更牢——这一步才让"常被想起的事"真的更清楚。
     card = notePrompted(card, picked.picks.map((r) => r.id), t) || card;
     const block = picked.text;
+  // 语义记忆：他这句如果碰到哪条长期规矩/偏好，就带上一两条；没碰到就一个字不占。
+  const semanticBlock = renderSemantic(semanticStore.load(), { query: msg.text, now: t });
     // 想起来的那件事，顺手把那天的前后两句带上——光有结论没有场景，她接不住。
     const scene = sceneFor(msg.text, t);
     // 记住「这一轮想起了什么」：调检索时没有这个观测点就是盲调。
@@ -379,11 +388,19 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       // 画面描述不进正文：存「他发了一张图」，细节放 detail——否则每轮上下文里都有画面。
       const text = pic ? `他发了一张图${raw.slice(pic[0].length).replace(/\s+/g, ' ').trim()}` : raw;
       card = remember(card, text, { now: t, owner, direct: true, mood, heat: h, askedBy, detail: pic ? pic[1] : '' });
+      // 从他的原话里抽长期规矩/偏好（只抽他自己说出口的，出处就是刚记下的这条）。
+      if (owner) {
+        const learned = learnSemantic(semanticStore.load(), text, { now: t, memoryId: card.records.at(-1)?.id ?? '' });
+        semanticStore.save(learned.state);
+        for (const rule of learned.added) {
+          appendEvent(dataDir, { at: t, kind: 'rule', text: rule.text, refs: { semantic: rule.id, evidence: rule.evidence } });
+        }
+      }
     }
     memoryStore.save(card);
     // 图是这一轮拿到的字节、心情和权重也是这一轮算出来的，在这里合流最省事。
     await drainPerceptions({ mood, heat: h, memoryId: card.records.at(-1)?.id ?? null });
-    return [block, scene].filter(Boolean).join('\n');
+    return [block, semanticBlock, scene].filter(Boolean).join('\n');
   }
 
   const pad2 = (n) => String(n).padStart(2, '0');
@@ -1490,6 +1507,11 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         books: { ...books, [book.bookUrl]: rec },
       };
       novelStore.save(next);
+      // 全量事件账：读过的每一章都留一条（novel.json 只留最近几十章，这里不滚）。
+      appendEvent(dataDir, {
+        at: t, kind: 'novel', text: `读完《${book.name}》${title || `第 ${plan.index} 章`}`,
+        refs: { book: book.bookUrl, index: plan.index, label: trusted.label || '' },
+      });
       // 这一章里她真想跟他说一句：记成一条「还没有说出口的事」。
       // 没写 `[想说:…]` 就是不想说——绝不拿反应强度替她补一句（那是编）。
       if (said.share) {
@@ -1666,10 +1688,15 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     } catch { return ''; }
   }
 
-  /** 局中问她「这一手」。规则由驱动给，人格语气由这里拼——不进聊天历史。 */
+  /** 局中问她「这一手」。规则由驱动给，人格语气由这里拼——不进聊天历史。
+   *  她玩这款游戏攒下的打法（技能记忆）只在这一局里跟着提示走。 */
+  let activeSkills = [];
   async function askGame({ instructions = '', user = '', maxTokens = 800 } = {}) {
+    const skillNote = activeSkills.length
+      ? `\n\n你以前玩这款游戏记下的打法：\n${activeSkills.map((s) => `- ${s}`).join('\n')}\n照不照做你自己判断。`
+      : '';
     return String(await complete({
-      system: `${personaCore()}\n\n${instructions}`.trim(),
+      system: `${personaCore()}\n\n${instructions}${skillNote}`.trim(),
       messages: [{ role: 'user', text: String(user || '') }],
       maxTokens,
     }) || '');
@@ -1725,6 +1752,17 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       ? games.find((g) => g.id === forceId) || null
       : await chooseGame(t0, state, hasVision);
     if (!game) { log.warn?.(`游戏：目录里没有能玩的游戏${forceId ? `（指定 ${forceId} 不在目录里）` : ''}`); return state; }
+    // 第一次玩这款游戏：把游戏目录里写着的真规则记成语义知识（不是她编的，出处是游戏目录）。
+    try {
+      const rule = `《${game.title}》：${String(game.summary || '').split(/[。；;]/)[0]}${game.controls ? `；操作：${game.controls}` : ''}`;
+      const got = addKnowledge(semanticStore.load(), { text: rule, evidence: `游戏目录 ${game.id}`, now: t0, importance: 45, refs: { game: game.id } });
+      if (got.added) {
+        semanticStore.save(got.state);
+        appendEvent(dataDir, { at: t0, kind: 'knowledge', text: got.added.text, refs: { game: game.id } });
+      }
+    } catch { /* 知识记不下不影响这一局 */ }
+    // 这款游戏她以前攒下的打法：这一局带上（技能记忆只在这里出现，不进聊天）。
+    activeSkills = gameSkillLines(skillStore.load(), game.id, { now: t0 });
     const bin = String(config.game?.edgePath || '') || findBrowser();
     if (!bin) { log.warn?.('游戏：没找到可用的浏览器（Edge/Chrome），这次不玩'); return state; }
 
@@ -1745,6 +1783,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         result = await runVisionSession(game, {
           browser, progress: state.library?.[game.id] || {}, now, sleep, log,
           maxMinutes: vd.maxMinutes, maxDecisions: vd.maxDecisions, stepMs: vd.stepMs,
+          skills: activeSkills,
           see: async ({ dataUrl, prompt }) => {
             // 8000 + 120s：deepseek-flash 是推理模型，思考先吃 token。2026-11-29 真机
             // 点灯一局在 3000/6000 上都会偶发 finish_reason=length（正文空）；
@@ -1760,6 +1799,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     } catch (e) {
       log.warn?.(`《${game.title}》这一局没玩成：${e.message}`);
     } finally {
+      activeSkills = [];
       try { await browser.close(); } catch (e) { log.warn?.(`关游戏浏览器出错：${e.message}`); }
     }
     // 什么都没发生（页面没起来 / 第一眼就失败）：不记账，她也没法编。
@@ -1813,6 +1853,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           '最后单独一行写：`[玩:标签 强度]`',
           '标签从 爽/触动/酸/闷/尬/烦/无感 里选一个；强度 1(轻) 2(中) 3(重)。哪怕是「无感」也要写这一行。',
           '',
+          '最后再单独一行（可选）：`[学到:一句能带到下一局的打法，不超过 40 字]`。真没学到就不写。',
+          '',
           SHARE_PROMPT_LINE,
         ].join('\n'),
         messages: [{ role: 'user', text: `${material}\n\n你现在的状态：${moodWord}` }],
@@ -1823,6 +1865,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     }
     const said = parseShare(text);
     text = said.text;
+    // 这局学到的打法不是感想，先剥出来再解析反应。
+    const gotSkill = parseSkill(text);
+    text = gotSkill.text;
     const reaction = text
       ? parseGameReaction(text, material)
       : { thought: '', label: '', intensity: 0, anchor: '', anchored: false };
@@ -1841,6 +1886,21 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       progress: result.progress, reason: result.reason, decisions: result.decisions,
     });
     saveGameState(next);
+    // 这局学到的打法：和真实输赢绑着存；没写 [学到:] 就不学——不替她编「她学会了」。
+    if (gotSkill.skill) {
+      try {
+        skillStore.save(learnSkill(skillStore.load(), {
+          gameId: game.id, title: game.title, text: gotSkill.skill, at: t,
+          result: { victory: Boolean(result.victory), reason: result.reason, decisions: result.decisions },
+        }).state);
+        log.info?.(`《${game.title}》学到的打法：${gotSkill.skill}`);
+      } catch (e) { log.warn?.(`这局的打法没存上：${e.message}`); }
+    }
+    // 全量事件账：这一局不管输赢都记一条（game.recent 会滚动，这里不滚）。
+    appendEvent(dataDir, {
+      at: t, kind: 'game', text: result.facts,
+      refs: { game: game.id, victory: Boolean(result.victory), decisions: Number(result.decisions) || 0, skill: gotSkill.skill || '' },
+    });
     // 这局里她真想跟他说一句：记成没被说出口的事（不写就没有）。
     if (said.share) {
       noteIntent(makeLoop({
@@ -2012,6 +2072,11 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     });
     for (const send of result.sends || []) next = noteBiliSend(next, send);
     saveBiliState(next);
+    // 全量事件账：每一场都留一条（bilibili.recent 只留 10 场，这里不滚）。
+    appendEvent(dataDir, {
+      at: t, kind: 'bilibili', text: String(result.facts || '').replace(/\n/g, ' · '),
+      refs: { videos: (result.videos || []).length, sends: (result.sends || []).filter((s) => s.ok).length },
+    });
     // 这场里她真想跟他说一句：记成没被说出口的事（不写就没有）。
     if (said.share) {
       noteIntent(makeLoop({
@@ -3437,6 +3502,10 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         line: stateLine(st),
         memory: memoryStore.load(),
         memoryStats: memoryStats(memoryStore.load()),
+        // 记忆分层（2026-12-01）：语义（规矩/偏好）、技能（游戏打法）、全量事件账。
+        semantic: semanticStore.load(),
+        skills: skillStats(skillStore.load(), now()),
+        timeline: readEvents(dataDir, { limit: 8 }),
         recalls: recallLog.slice(),
         persona: config.persona,
         ownerQQ: config.ownerQQ ? '已设置' : '未设置',
@@ -3604,6 +3673,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         intents: snap.intents,
         rhythm: snap.rhythm,
         drives: snap.drives,
+        semantic: snap.semantic,
+        skills: snap.skills,
+        timeline: snap.timeline,
         screen: screenStore.load(),
         stickers: (() => {
           const cur = stickerStore.load();
@@ -3685,7 +3757,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     log.info?.(`qq-companion：面板 ${panelUrl}`);
   } catch { /* 诊断日志失败不影响启动 */ }
 
-  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load() }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => readNovelIfBored(), think: () => thinkIfBored(), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec), fill: (n = 40) => novelFill({ n }) }, game: { state: () => readGameState(), play: () => playGameIfBored(), test: (id) => enqueue(() => runGame(now(), { forceId: String(id || '') })), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, bilibili: { state: () => readBiliState(), play: () => playBilibiliIfBored(), line: () => biliRecordLine(readBiliState(), now()) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
+  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load(), semantic: () => semanticStore.load(), skills: () => skillStore.load(), timeline: (n = 10) => readEvents(dataDir, { limit: Number(n) || 10 }), search: (q, n = 10) => searchEvents(readEvents(dataDir, { limit: 0 }), String(q || ''), { limit: Number(n) || 10, now: now() }) }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => readNovelIfBored(), think: () => thinkIfBored(), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec), fill: (n = 40) => novelFill({ n }) }, game: { state: () => readGameState(), play: () => playGameIfBored(), test: (id) => enqueue(() => runGame(now(), { forceId: String(id || '') })), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, bilibili: { state: () => readBiliState(), play: () => playBilibiliIfBored(), line: () => biliRecordLine(readBiliState(), now()) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
 }
 
 function loadConfig(file, log) {

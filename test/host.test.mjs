@@ -2726,3 +2726,34 @@ test('睡着的时候：不重新决定「此刻在干什么」，也不冒念�
   await host.life.refresh();
   assert.equal(ctx.calls.length, 1);
 });
+
+test('语义记忆：从他的原话学规矩，只有相关的那轮才带上（2026-12-01）', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-sem-'));
+  seedJson(dataDir, 'config.json', { enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9' } });
+  let clock = new Date(2026, 0, 1, 9, 0, 0).getTime();
+  const ctx = fakeCtx({ reply: '嗯' });
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) });
+  const host = createHost(ctx, { dataDir, now: () => clock, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+  const say = async (text) => {
+    clock += 60e3;
+    await host.handleEvent({ post_type: 'message', message_type: 'private', user_id: 42, raw_message: text, time: Math.floor(clock / 1000) });
+  };
+
+  await say('我不吃香菜');
+  const sem = JSON.parse(readFileSync(join(dataDir, 'semantics.json'), 'utf8'));
+  assert.ok(sem.records.some((r) => /香菜/.test(r.text)), '从他原话学下来了');
+
+  await say('晚上吃香菜吗');
+  const related = JSON.stringify(ctx.calls.at(-1));
+  assert.match(related, /你记得他定下的规矩/, '相关的话才注入语义记忆');
+  assert.match(related, /不吃香菜/);
+
+  await say('今天天气不错');
+  assert.doesNotMatch(JSON.stringify(ctx.calls.at(-1)), /你记得他定下的规矩/, '不相关就不占词');
+
+  // 全量事件账：学到的规矩有出处可查
+  const tl = readFileSync(join(dataDir, 'timeline-2026-01.jsonl'), 'utf8');
+  assert.match(tl, /"kind":"rule"/);
+  assert.match(tl, /香菜/);
+});
+

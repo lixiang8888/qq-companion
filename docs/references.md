@@ -280,6 +280,21 @@ Schedule、委派、记忆基础设施、可选 B站 MCP。绑 DSH 0.2.0-rc.2，
 - <https://github.com/123zxs345/dsh-plugin-companion-memory> · MIT：选择性记忆（画像→提炼→短总结→相关才入选，最多 24 条）。"记忆不是存多，是记住对"——和我们的 heat/importance 互补，暂不动。
 - <https://github.com/wz20/dsh-dafeiyu-dot> · MIT：**DSH 插件直接接 QQ**（NapCat/OneBot v11）+ 记忆宫殿 + 情绪语音、语音通话。证明「QQ + DSH」这条路线有人走通；它的"情绪"是给 TTS 打标签，没有状态机，不是我们要的形态。
 
+## 2026-12-01 追加：Hello-Agents（记忆分层参考）
+
+[datawhalechina/hello-agents](https://github.com/datawhalechina/hello-agents) 第八章「记忆与检索」，
+顺着它的四层记忆（工作 / 情景 / 语义 / 感知）和 Manager 统一调度读下来。**只借结构，不借后端**：
+它用 Qdrant 向量库 + Neo4j 知识图谱 + 嵌入模型，是给多用户知识库 Agent 的；我们是单机陪聊体，
+几千条以内 BM25-lite + 结构化检索就够，向量召回不可核对、要额外 API 和存储，故障面也大。
+
+采纳（2026-12-01 落地，见 [docs/design/03](design/03-记忆.md) 第八节）：
+1. **语义记忆**：存「他定下的规矩/偏好」，和记忆卡分开（发生了什么 vs 以后都算数的）；
+2. **全量事件账**：append-only 时间线，补上「各活动只留最近 N 条」的截断；
+3. **技能记忆**：游戏打法跨局积累，和真实输赢绑定；
+4. **检索分型**：语义按 query 命中注入、技能按游戏 id 注入、时间线按时间/关键词查。
+
+不采纳：Qdrant / Neo4j / 嵌入向量、MQE/HyDE（查询扩展要多调模型，对陪聊场景收益不明）。
+
 ## 还没读的
 
 `ccawmiku/dsh-salon`（陪伴群聊+私聊，只看了市场简介）、`zuoyunlai/dsh-pet-plugin`（桌宠 + TTS）、

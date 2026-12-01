@@ -69,11 +69,17 @@ export function parseVisionAction(reply = '') {
 /** 这一眼要它做什么：把画面、规则和「一次一步」说清。
  *  2026-11-29 实测：deepseek-flash 在点灯截图上偶发把 max_tokens 全花在思考上
  *  （finish_reason=length、content 空）。所以这里**不要**描述和分析，只要一个动作。 */
-export function visionPrompt({ game = {}, width = 0, height = 0, recent = [] } = {}) {
+export function visionPrompt({ game = {}, width = 0, height = 0, recent = [], skills = [] } = {}) {
   const lines = [
     '你在替她玩一个网页小游戏。',
     `游戏：《${game.title}》——${game.summary || '一个小游戏'}`,
     `操作：${game.controls || '看画面决定'}。`,
+  ];
+  // 她以前玩这款游戏记下的打法（技能记忆，只在同一款游戏里出现）。
+  if (Array.isArray(skills) && skills.length) {
+    lines.push(`她以前记下的打法：${skills.slice(0, 2).map((s) => `「${String(s).slice(0, 40)}」`).join('；')}。照不照做自己判断。`);
+  }
+  lines.push(
     `下面这张是当前画面，尺寸 ${width}×${height} 像素（左上角是 0,0）。`,
     '不要写分析过程、不要描述画面细节：看一眼，直接给下一步动作。',
     '只回一个 JSON，不要代码围栏、不要解释：',
@@ -84,7 +90,7 @@ export function visionPrompt({ game = {}, width = 0, height = 0, recent = [] } =
     '  {"kind":"wait","ms":1200}            等一会儿再看',
     '  {"kind":"quit"}                      不想玩了',
     '一次只做一步。看不清就先用 wait 等一步，下一张再看。',
-  ];
+  );
   if (recent.length) lines.push(`前几步看到：${recent.slice(-3).map((x) => String(x).slice(0, 50)).join('；')}`);
   return lines.join('\n');
 }
@@ -116,6 +122,7 @@ export async function runVisionSession(game, {
   maxMinutes = VISION_DEFAULTS.maxMinutes,
   maxDecisions = VISION_DEFAULTS.maxDecisions,
   stepMs = VISION_DEFAULTS.stepMs,
+  skills = [],
 } = {}) {
   const t0 = now();
   const deadline = t0 + Math.max(1, Number(maxMinutes) || VISION_DEFAULTS.maxMinutes) * 60e3;
@@ -155,7 +162,7 @@ export async function runVisionSession(game, {
       reason = 'error';
       break;
     }
-    const prompt = visionPrompt({ game, width: shot.width, height: shot.height, recent: looks });
+    const prompt = visionPrompt({ game, width: shot.width, height: shot.height, recent: looks, skills });
     let parsed = null;
     let stepFailed = false;
     for (let tries = 0; tries < 2 && !parsed && !stepFailed; tries += 1) {
