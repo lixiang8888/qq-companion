@@ -1672,7 +1672,13 @@ function perceptionFetch(sent, visionReply) {
 
 const visionCtx = () => {
   const ctx = fakeCtx({ reply: '好看' });
-  ctx.get = (n) => (n === 'credentials' ? { resolve: async () => 'sk-test' } : (n === 'webServer' ? ctx.webServer : undefined));
+  const attachments = {
+    async saveImage({ data, mediaType }) {
+      return { attachmentId: `sha256:${'b'.repeat(64)}`, mediaType, bytes: data.length, width: 1, height: 1 };
+    },
+  };
+  ctx.get = (n) => (n === 'credentials' ? { resolve: async () => 'sk-test' }
+    : n === 'webServer' ? ctx.webServer : n === 'attachments' ? attachments : undefined);
   return ctx;
 };
 
@@ -1973,8 +1979,9 @@ test('需要的时候重新看一遍：他这轮没带图、命中了，就把�
 
   await host.handleEvent(say('粉头发的女孩举着牌子那张，你还记得吗'));
 
-  const pics = (ctx.calls[0].messages.at(-1).content || []).filter((c) => c.type === 'image_url');
+  const pics = (ctx.calls[0].messages.at(-1).content || []).filter((c) => c.type === 'image');
   assert.equal(pics.length, 1, '她该当场看见那张图');
+  assert.ok(pics[0].attachment?.attachmentId, '走的是 DSH 的图片块');
   assert.match(systemOf(ctx.calls[0]), /你看到过的/);
 });
 
@@ -1990,7 +1997,7 @@ test('分数不够高就只提一句，不贴图（省 token）', async () => {
   await host.handleEvent(say('粉头发那个'));
 
   const last = ctx.calls[0].messages.at(-1);
-  assert.equal(Array.isArray(last.images) ? last.images.length : 0, 0, '分数不够就别贴');
+  assert.equal((last.content || []).filter((c) => c.type === 'image').length, 0, '分数不够就别贴');
 });
 
 test('描述没拿到但图已经贴过去了：正文不许说「你看不到」', async () => {
@@ -2003,7 +2010,7 @@ test('描述没拿到但图已经贴过去了：正文不许说「你看不到�
 
   await host.handleEvent(imageEvent('你看这张'));
   const last = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1);
-  const pics = (last.content || []).filter((c) => c.type === 'image_url');
+  const pics = (last.content || []).filter((c) => c.type === 'image');
   const text = (last.content || []).find((c) => c.type === 'text')?.text || '';
   assert.equal(pics.length, 1, '像素确实贴给她了');
   assert.match(text, /画面你看到了/, '手里有画面就不许说看不到');

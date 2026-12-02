@@ -11,6 +11,10 @@
 //   deepseek 适配层读 message.source.kind，缺 source 就是 TypeError。
 //   所以这里给 assistant 补 id + source。
 //
+// 2026-12-02：图片不是 OpenAI 的 image_url，而是 DSH 的 { type:'image', attachment }。
+// 要先 ctx.get('attachments').saveImage() 存成附件再传；塞 image_url 会被适配层判
+// UNSUPPORTED_CONTENT，session 那边静默去掉图重试，结果她只拿到描述、从没见过图。
+//
 // 2026-11-24：推理模型的思考也算在 maxTokens 里。DSH 默认路由是 deepseek-flash +
 // reasoningEffort=max，工具调用（压缩摘要这种）给 800 预算会被思考吃光，正文是空的
 // ——真机上「压缩返回空内容」就是这个。这里加一条兜底：**带输出上限的调用**拿到空正文时，
@@ -20,10 +24,37 @@ import { randomUUID } from 'node:crypto';
 
 const DEFAULT_RETRY_CAP = 8000;
 
+/**
+ * 图片块：DSH 只认 { type:'image', attachment }，不认 OpenAI 的 image_url。
+ * 以前这里直接塞 image_url，适配层判 UNSUPPORTED_CONTENT，session 静默去掉图重试——
+ * 真机上就是「她只拿到文字描述、其实一帧都没看过」。
+ */
+const dataUrlParts = (url) => {
+  const m = /^data:([^;,]+)(?:;[^,]*)?;base64,(.*)$/s.exec(String(url || ''));
+  return m ? { mediaType: m[1], data: Buffer.from(m[2], 'base64') } : null;
+};
+
 export function createLlmComplete(ctx, { provider, model, maxTokens, temperature, reasoningEffort } = {}, { log = null } = {}) {
   if (!ctx?.llm?.stream) throw new Error('ctx.llm.stream 不可用：DSH 版本不匹配');
 
   const assistantSource = { kind: 'model', ...(provider ? { provider } : {}), ...(model ? { model } : {}) };
+
+  const toImageBlocks = async (urls = []) => {
+    const attachments = typeof ctx.get === 'function' ? ctx.get('attachments') : undefined;
+    if (!attachments?.saveImage) return [];
+    const blocks = [];
+    for (const url of urls) {
+      const part = dataUrlParts(url);
+      if (!part) continue;
+      try {
+        blocks.push({ type: 'image', attachment: await attachments.saveImage({ data: part.data, mediaType: part.mediaType }) });
+      } catch (e) {
+        // 存不下就只带文字：整轮哑掉比看不见图更糟。
+        log?.warn?.(`图片没存进附件，这一轮只带文字：${e.message}`);
+      }
+    }
+    return blocks;
+  };
 
   return async function complete({ system, messages, maxTokens: cap, temperature: temp, reasoningEffort: effort, onUsage }) {
     const list = [];
@@ -38,11 +69,8 @@ export function createLlmComplete(ctx, { provider, model, maxTokens, temperature
         continue;
       }
       // 带图的那一轮：图片块必须排在文字前面（官方要求，反过来会报错）。
-      if (imgs.length) {
-        list.push({ role: 'user', content: [...imgs.map((url) => ({ type: 'image_url', image_url: { url } })), { type: 'text', text }] });
-      } else {
-        list.push({ role: 'user', content: [{ type: 'text', text }] });
-      }
+      const blocks = imgs.length ? await toImageBlocks(imgs) : [];
+      list.push({ role: 'user', content: [...blocks, { type: 'text', text }] });
     }
 
     const tp = temp ?? temperature;
