@@ -147,7 +147,10 @@ export function withImageText(text, descriptions = [], names = [], { shown = 0 }
   }
   // 说成「你看到了什么」，而不是「有人给了你一段图注」——
   // 后者会让她把图注念一遍（真机上每次都「看到了，……」）。
-  const line = usable.map((d) => `（你看了一眼他${d.forward ? '转发来的' : '刚发来的'}图：${d.text}。知道就行，别复述）`).join('');
+  const line = usable.map((d) => {
+    const which = d.forward ? `转发来的第 ${Number(d.picIndex) || 1} 张` : '刚发来的';
+    return `（你看了一眼他${which}图：${d.text}。知道就行，别复述）`;
+  }).join('');
   return `${line}${text}`.trim();
 }
 

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createJsonStore } from './store.js';
 import { createOneBot, sendImage, sendPoke, sendShake, sendText } from './onebot.js';
-import { forwardIdOf, forwardPicSegments, normalizeMessage, quoteLine, renderForward, replyIdOf, setEmojiNames, setFaceNames, splitReply } from './message.js';
+import { forwardIdOf, forwardPicCount, forwardPicSegments, normalizeMessage, quoteLine, renderForward, replyIdOf, setEmojiNames, setFaceNames, splitReply } from './message.js';
 import { ANIMATION_PROMPT, MAX_IMAGE_BYTES, MAX_LOCAL_BYTES, dataUrlOf, describeImage, extractGifFrames, framesPerImage, imageSegmentsOf, imageSourceOf, mimeOf, shrinkImage, sniffMime, videoSegmentsOf, withImageText } from './vision.js';
 import { MAX_VIDEO_BYTES, VIDEO_PROMPT, findFfmpeg, videoSheet, withVideoText } from './video.js';
 import { extractQuestions, leftoverQuestions, pendingLine } from './topics.js';
@@ -2786,9 +2786,13 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const segs = imageSegmentsOf(msg.segments);
     if (!segs.length) return msg;
     // 只看了前两张：不告诉她「还有几张」，她就会当成全看过了。看不清也要说清。
-    const more = segs.length > 2
-      ? `（这一轮一共 ${segs.length} 张图，你只看了前两张，剩下 ${segs.length - 2} 张没看——别当成全看过了）`
-      : '';
+    // 转发记录里往往是几十张图，正文只列前几条——数量按整份记录数，不按被截断的正文。
+    const forwardTotal = Number(msg.forwardPicTotal) || 0;
+    const more = forwardTotal > 0
+      ? `（他转发的记录里一共 ${forwardTotal} 张图，你只看了最前面 ${Math.min(2, forwardTotal)} 张，后面 ${Math.max(0, forwardTotal - 2)} 张没看——别当成全看过了）`
+      : (segs.length > 2
+        ? `（这一轮一共 ${segs.length} 张图，你只看了前两张，剩下 ${segs.length - 2} 张没看——别当成全看过了）`
+        : '');
     const names = segs.map((s) => String(s?.data?.summary || '')).filter(Boolean);
     const credentials = typeof ctx.get === 'function' ? ctx.get('credentials') : undefined;
     const got = credentials?.resolve ? await credentials.resolve('DEEPSEEK_API_KEY').catch(() => null) : null;
@@ -2798,6 +2802,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const seen = [];
     // 这一轮真发给她看的原图。她当场看见的是画面本身，之后回想起的仍是那段文字描述。
     const shown = [];
+    let forwardSeen = 0;
     for (const seg of segs.slice(0, 2)) {
       let bytes;
       try {
@@ -2814,8 +2819,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         continue;
       }
       const mime = sniffed;
-      // 转发里的图：不是他发的，描述和记忆都要能分清。
+      // 转发里的图：不是他发的，描述和记忆都要能分清；顺带记第几张，别把顺序说乱。
       const forward = seg?.data?.forward === true;
+      if (forward) forwardSeen += 1;
       // 动图：抽几帧一起看，否则模型只拿到第一帧（真机上「疯狂点头」会变成一张静止的脸）。
       // 十来兆的大动图抽四帧：再多也只是多花内存，认得出是什么就够了；普通表情包抽八帧，
       // 四帧会漏掉动作的中间态（抖一下、转个身这种，只看首尾像没在动）。
@@ -2824,7 +2830,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         // 帧多了要更多预算：一帧一帧看动作，思考会吃得更多（少了就是「帧收到了、描述是空的」）。
         const r = await describeImage({ dataUrls: anim.frames, prompt: `${ANIMATION_PROMPT}\n${PERCEPTION_PROMPT}`, key, fetchImpl, timeoutMs: 60000, maxTokens: 4000 });
         const pic = parsePerception(r.ok ? r.text : '');
-        seen.push({ ...r, text: r.ok ? pic.desc : '', forward, frames: anim.frames.length, pages: anim.pages, bytes: bytes.length, mime });
+        seen.push({ ...r, text: r.ok ? pic.desc : '', forward, picIndex: forwardSeen, frames: anim.frames.length, pages: anim.pages, bytes: bytes.length, mime });
         if (r.ok) pendingPerceptions.push({ ...pic, forward, bytes, mime, frames: Number(anim.pages) || anim.frames.length, at: now() });
         // 一张动图可以给两帧看动作；但他连发两张图时每张只占一个名额，别让第二帧挤掉后面那张。
         shown.push(...anim.frames.slice(0, framesPerImage(segs.length, anim.frames.length, MAX_TURN_IMAGES)));
@@ -2840,7 +2846,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         shown.push(url);
         const r = await describeImage({ dataUrl: url, prompt: PERCEPTION_PROMPT, key, fetchImpl });
         const pic = parsePerception(r.ok ? r.text : '');
-        seen.push({ ...r, text: r.ok ? pic.desc : '', bytes: out.length, mime: sniffMime(out) || mime, forward });
+        seen.push({ ...r, text: r.ok ? pic.desc : '', bytes: out.length, mime: sniffMime(out) || mime, forward, picIndex: forwardSeen });
         // 存的是原图字节，不是缩小后那份——要留高清就留原的。
         if (r.ok) pendingPerceptions.push({ ...pic, forward, bytes, mime, frames: 1, at: now() });
       }
@@ -2968,6 +2974,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       return {
         ...msg,
         segments: [...(msg.segments || []), ...pics],
+        // 一共几张图：转发记录可能几十张，正文只列前几条，数量得单独数。
+        forwardPicTotal: forwardPicCount(r?.messages),
         text: `${msg.text}（他转发了一段聊天记录，下面这些话和图都不是他说的：\n${said}）`,
       };
     } catch (e) {

@@ -2049,11 +2049,49 @@ test('转发的聊天记录里有图：她看得到图，也知道不是他发�
 
   const last = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1);
   const text = last.content.map((c) => c.text || '').join('');
-  assert.match(text, /转发来的图：一张漫画/, '转发里的图要看图、把描述带进正文');
+  assert.match(text, /转发来的第 1 张图：一张漫画/, '转发里的图要看图、把描述带进正文');
   assert.match(text, /不是他说的/, '得说清这些话和图不是他说的');
   assert.equal(last.content.filter((c) => c.type === 'image').length, 1, '原图也贴给她了');
   const idx = JSON.parse(readFileSync(join(dataDir, 'perception.json'), 'utf8'));
   assert.equal(idx.records[0].source, 'forward', '记忆里要分清这是转发的图');
+});
+
+test('转发记录里几十张图：数量按整份记录说，不按被截断的正文', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-fwdcount-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  const sent = [];
+  const base = perceptionFetch(sent, '{"title":"漫画一格","desc":"一张黑白漫画","slots":{}}');
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/get_forward_msg')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'ok', retcode: 0,
+          data: {
+            messages: Array.from({ length: 20 }, (_, i) => ({
+              sender: { nickname: '璃湘' },
+              message: [{ type: 'image', data: { url: `https://p.qpic.cn/x/fwd${i}` } }],
+            })),
+          },
+        }),
+      };
+    }
+    return base(url, init);
+  };
+  const ctx = visionCtx();
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  await host.handleEvent({
+    post_type: 'message', message_type: 'private', user_id: 42, time: Math.floor(NOON / 1000),
+    message: [{ type: 'forward', data: { id: 'F2' } }],
+  });
+
+  const last = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1);
+  const text = last.content.map((c) => c.text || '').join('');
+  assert.match(text, /一共 20 张图/, '转发记录一共几张要数准（正文只列前 30 条）');
+  assert.match(text, /只看了最前面 2 张/, '只看了前两张');
+  assert.match(text, /后面 18 张没看/, '剩下多少也要说清');
 });
 
 

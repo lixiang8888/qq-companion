@@ -1,7 +1,7 @@
 // 消息映射与拆条：协议细节在这里钉死，真机出问题时先怀疑传输层。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { forwardIdOf, forwardPicSegments, normalizeMessage, renderForward, splitReply, withoutStageDirections } from '../src/message.js';
+import { forwardIdOf, forwardPicCount, forwardPicSegments, normalizeMessage, renderForward, splitReply, withoutStageDirections } from '../src/message.js';
 
 const base = { post_type: 'message', self_id: 100, time: 1700000000 };
 
@@ -145,6 +145,17 @@ test('转发里的图：取前几张接进看图链路，并标明不是他发�
   assert.equal(segs[0].data.forward, true);
   assert.equal(segs[1].data.forward, true);
   assert.equal(forwardPicSegments(nodes, { max: 1 }).length, 1, '最多接几张');
+});
+
+test('转发里的图数得清：正文被截断也不影响总数', () => {
+  const nodes = [
+    { message: [{ type: 'image', data: { url: 'u1' } }, { type: 'image', data: { url: 'u2' } }] },
+    { message: [{ type: 'text', data: { text: 'x' } }] },
+    { message: [{ type: 'image', data: { url: 'u3' } }] },
+  ];
+  assert.equal(forwardPicCount(nodes), 3);
+  assert.equal(forwardPicCount(null), 0);
+  assert.equal(forwardPicSegments(nodes, { max: 2 }).length, 2, '接进链路的最多几张');
 });
 
 test('转发太长会截断，不把整段聊天记录塞进来', () => {

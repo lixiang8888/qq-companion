@@ -226,7 +226,7 @@ export function forwardIdOf(segments) {
 }
 
 /** 把转发进来的几条消息压成「谁：说了什么」。图/表情只留标签，不假装看过。 */
-export function renderForward(nodes, { maxNodes = 8, maxChars = 600 } = {}) {
+export function renderForward(nodes, { maxNodes = 30, maxChars = 600 } = {}) {
   const lines = [];
   for (const n of (Array.isArray(nodes) ? nodes : []).slice(0, maxNodes)) {
     const who = String(n?.sender?.card || n?.sender?.nickname || '某人');
@@ -240,6 +240,15 @@ export function renderForward(nodes, { maxNodes = 8, maxChars = 600 } = {}) {
   const out = lines.join('\n');
   if (!out) return '';
   return out.length > maxChars ? `${out.slice(0, maxChars)}…（后面还有）` : out;
+}
+
+/** 转发里一共几张图：把「你只看了前两张」说准，别拿被截断的条数糊弄。 */
+export function forwardPicCount(nodes) {
+  let n = 0;
+  for (const node of (Array.isArray(nodes) ? nodes : [])) {
+    for (const s of (Array.isArray(node?.message) ? node.message : [])) if (s?.type === 'image') n += 1;
+  }
+  return n;
 }
 
 /**
