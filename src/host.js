@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createJsonStore } from './store.js';
 import { createOneBot, sendImage, sendPoke, sendShake, sendText } from './onebot.js';
-import { forwardIdOf, normalizeMessage, quoteLine, renderForward, replyIdOf, setEmojiNames, setFaceNames, splitReply } from './message.js';
+import { forwardIdOf, forwardPicSegments, normalizeMessage, quoteLine, renderForward, replyIdOf, setEmojiNames, setFaceNames, splitReply } from './message.js';
 import { ANIMATION_PROMPT, MAX_IMAGE_BYTES, MAX_LOCAL_BYTES, dataUrlOf, describeImage, extractGifFrames, framesPerImage, imageSegmentsOf, imageSourceOf, mimeOf, shrinkImage, sniffMime, videoSegmentsOf, withImageText } from './vision.js';
 import { MAX_VIDEO_BYTES, VIDEO_PROMPT, findFfmpeg, videoSheet, withVideoText } from './video.js';
 import { extractQuestions, leftoverQuestions, pendingLine } from './topics.js';
@@ -434,7 +434,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         const round2 = (v) => Math.round(Number(v) * 100) / 100;
         const prevRecords = idx.records || [];
         idx = addRecord(idx, {
-          id, sha, at: it.at, source: 'his', scene: 'chat',
+          id, sha, at: it.at, source: it.forward ? 'forward' : 'his', scene: 'chat',
           file, thumb, pixels: true, w: null, h: null, bytes: it.bytes.length,
           mime: it.mime || 'image/jpeg', frames: Number(it.frames) || 1,
           title: it.title, desc: it.desc, slots: it.slots,
@@ -2787,7 +2787,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     if (!segs.length) return msg;
     // 只看了前两张：不告诉她「还有几张」，她就会当成全看过了。看不清也要说清。
     const more = segs.length > 2
-      ? `（他一共发了 ${segs.length} 张图，你只看了前两张，剩下 ${segs.length - 2} 张没看——别当成全看过了）`
+      ? `（这一轮一共 ${segs.length} 张图，你只看了前两张，剩下 ${segs.length - 2} 张没看——别当成全看过了）`
       : '';
     const names = segs.map((s) => String(s?.data?.summary || '')).filter(Boolean);
     const credentials = typeof ctx.get === 'function' ? ctx.get('credentials') : undefined;
@@ -2814,6 +2814,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         continue;
       }
       const mime = sniffed;
+      // 转发里的图：不是他发的，描述和记忆都要能分清。
+      const forward = seg?.data?.forward === true;
       // 动图：抽几帧一起看，否则模型只拿到第一帧（真机上「疯狂点头」会变成一张静止的脸）。
       // 十来兆的大动图抽四帧：再多也只是多花内存，认得出是什么就够了；普通表情包抽八帧，
       // 四帧会漏掉动作的中间态（抖一下、转个身这种，只看首尾像没在动）。
@@ -2822,8 +2824,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         // 帧多了要更多预算：一帧一帧看动作，思考会吃得更多（少了就是「帧收到了、描述是空的」）。
         const r = await describeImage({ dataUrls: anim.frames, prompt: `${ANIMATION_PROMPT}\n${PERCEPTION_PROMPT}`, key, fetchImpl, timeoutMs: 60000, maxTokens: 4000 });
         const pic = parsePerception(r.ok ? r.text : '');
-        seen.push({ ...r, text: r.ok ? pic.desc : '', frames: anim.frames.length, pages: anim.pages, bytes: bytes.length, mime });
-        if (r.ok) pendingPerceptions.push({ ...pic, bytes, mime, frames: Number(anim.pages) || anim.frames.length, at: now() });
+        seen.push({ ...r, text: r.ok ? pic.desc : '', forward, frames: anim.frames.length, pages: anim.pages, bytes: bytes.length, mime });
+        if (r.ok) pendingPerceptions.push({ ...pic, forward, bytes, mime, frames: Number(anim.pages) || anim.frames.length, at: now() });
         // 一张动图可以给两帧看动作；但他连发两张图时每张只占一个名额，别让第二帧挤掉后面那张。
         shown.push(...anim.frames.slice(0, framesPerImage(segs.length, anim.frames.length, MAX_TURN_IMAGES)));
       } else {
@@ -2838,9 +2840,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         shown.push(url);
         const r = await describeImage({ dataUrl: url, prompt: PERCEPTION_PROMPT, key, fetchImpl });
         const pic = parsePerception(r.ok ? r.text : '');
-        seen.push({ ...r, text: r.ok ? pic.desc : '', bytes: out.length, mime: sniffMime(out) || mime });
+        seen.push({ ...r, text: r.ok ? pic.desc : '', bytes: out.length, mime: sniffMime(out) || mime, forward });
         // 存的是原图字节，不是缩小后那份——要留高清就留原的。
-        if (r.ok) pendingPerceptions.push({ ...pic, bytes, mime, frames: 1, at: now() });
+        if (r.ok) pendingPerceptions.push({ ...pic, forward, bytes, mime, frames: 1, at: now() });
       }
     }
     if (!seen.some((d) => d.ok)) log.warn?.(`看图没看成：${seen.map((d) => d.reason).join('；')}`);
@@ -2959,8 +2961,15 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     try {
       const r = await onebot.call('get_forward_msg', { id });
       const body = renderForward(r?.messages);
-      if (!body) return { ...msg, text: `${msg.text}（他转发了一段聊天记录，但里面没读出文字）` };
-      return { ...msg, text: `${msg.text}（他转发了一段聊天记录，下面这些话不是他说的：\n${body}）` };
+      // 转发里的图以前只剩 [图片]，她只能说「转发的图片看不见」。前几张接进这一轮的看图链路。
+      const pics = forwardPicSegments(r?.messages);
+      if (!body && !pics.length) return { ...msg, text: `${msg.text}（他转发了一段聊天记录，但里面没读出文字）` };
+      const said = body || '（只有图，没有文字）';
+      return {
+        ...msg,
+        segments: [...(msg.segments || []), ...pics],
+        text: `${msg.text}（他转发了一段聊天记录，下面这些话和图都不是他说的：\n${said}）`,
+      };
     } catch (e) {
       log.warn?.(`查转发内容失败：${e.message}`);
       return { ...msg, text: `${msg.text}（他转发了一段聊天记录，但你没拿到内容——就说看不到，别猜）` };

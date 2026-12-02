@@ -242,6 +242,25 @@ export function renderForward(nodes, { maxNodes = 8, maxChars = 600 } = {}) {
   return out.length > maxChars ? `${out.slice(0, maxChars)}…（后面还有）` : out;
 }
 
+/**
+ * 转发里的图：只接前几张进这一轮的看图链路（原图 + 描述）。
+ * 标上 forward：转发里的图不是他发的，记忆里也要能分清。
+ */
+export function forwardPicSegments(nodes, { max = 4 } = {}) {
+  const out = [];
+  for (const n of (Array.isArray(nodes) ? nodes : [])) {
+    for (const s of (Array.isArray(n?.message) ? n.message : [])) {
+      if (out.length >= max) return out;
+      if (s?.type !== 'image') continue;
+      const d = s.data || {};
+      const has = String(d.url || '') || String(d.file || '');
+      if (!has) continue;
+      out.push({ type: 'image', data: { ...d, forward: true } });
+    }
+  }
+  return out;
+}
+
 /** 把被引用的消息压成一行，用作「他是在回复『…』」里的那句话。 */
 export function quoteLine(message, max = 60) {
   const text = (Array.isArray(message) ? message : [])

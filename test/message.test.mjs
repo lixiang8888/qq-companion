@@ -1,7 +1,7 @@
 // 消息映射与拆条：协议细节在这里钉死，真机出问题时先怀疑传输层。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { forwardIdOf, normalizeMessage, renderForward, splitReply, withoutStageDirections } from '../src/message.js';
+import { forwardIdOf, forwardPicSegments, normalizeMessage, renderForward, splitReply, withoutStageDirections } from '../src/message.js';
 
 const base = { post_type: 'message', self_id: 100, time: 1700000000 };
 
@@ -131,6 +131,20 @@ test('把转发里的几条消息压成「谁：说了什么」', () => {
   assert.match(out, /璃湘：\[图片\]/);
   assert.equal(renderForward([]), '');
   assert.equal(renderForward(null), '');
+});
+
+test('转发里的图：取前几张接进看图链路，并标明不是他发的', () => {
+  const nodes = [
+    { sender: { nickname: '璃湘' }, message: [{ type: 'image', data: { url: 'https://p.qpic.cn/x/1' } }] },
+    { sender: { nickname: '璃湘' }, message: [{ type: 'text', data: { text: '看' } }, { type: 'image', data: { file: 'D:/tmp/2.jpg' } }] },
+    { sender: { nickname: '璃湘' }, message: [{ type: 'image', data: {} }] },
+  ];
+  const segs = forwardPicSegments(nodes);
+  assert.equal(segs.length, 2, '有 url/文件的才接，没来源的跳过');
+  assert.equal(segs[0].data.url, 'https://p.qpic.cn/x/1');
+  assert.equal(segs[0].data.forward, true);
+  assert.equal(segs[1].data.forward, true);
+  assert.equal(forwardPicSegments(nodes, { max: 1 }).length, 1, '最多接几张');
 });
 
 test('转发太长会截断，不把整段聊天记录塞进来', () => {

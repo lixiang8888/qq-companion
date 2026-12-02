@@ -2017,7 +2017,45 @@ test('描述没拿到但图已经贴过去了：正文不许说「你看不到�
   assert.doesNotMatch(text, /你看不到内容/);
 });
 
-// ---- 2026-11-22：聊天中途消失（在场追问 / 被晾）、她自己的书当话题 ----
+test('转发的聊天记录里有图：她看得到图，也知道不是他发的', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-fwdimg-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  const sent = [];
+  const base = perceptionFetch(sent, '{"title":"漫画一格","desc":"一张漫画，画着流泪的男生","slots":{"who":["男生"]}}');
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/get_forward_msg')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'ok', retcode: 0,
+          data: {
+            messages: [
+              { sender: { nickname: '璃湘' }, message: [{ type: 'text', data: { text: '你看这张' } }, { type: 'image', data: { url: 'https://p.qpic.cn/x/fwd1' } }] },
+            ],
+          },
+        }),
+      };
+    }
+    return base(url, init);
+  };
+  const ctx = visionCtx();
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  await host.handleEvent({
+    post_type: 'message', message_type: 'private', user_id: 42, time: Math.floor(NOON / 1000),
+    message: [{ type: 'forward', data: { id: 'F1' } }],
+  });
+
+  const last = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1);
+  const text = last.content.map((c) => c.text || '').join('');
+  assert.match(text, /转发来的图：一张漫画/, '转发里的图要看图、把描述带进正文');
+  assert.match(text, /不是他说的/, '得说清这些话和图不是他说的');
+  assert.equal(last.content.filter((c) => c.type === 'image').length, 1, '原图也贴给她了');
+  const idx = JSON.parse(readFileSync(join(dataDir, 'perception.json'), 'utf8'));
+  assert.equal(idx.records[0].source, 'forward', '记忆里要分清这是转发的图');
+});
+
 
 test('聊到一半他没了：几分钟后她会追问一句，追完就等（不会一直聊下去）', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-active-'));
