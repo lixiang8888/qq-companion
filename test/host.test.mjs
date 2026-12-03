@@ -1977,6 +1977,19 @@ test('近窗口：两小时前发的图，聊别的事时也带着（那句话�
   assert.doesNotMatch(sys, /很久以前的一张猫照片/, '30 小时前的不在窗口里');
 });
 
+test('普通聊天不翻旧图：没提图、只是碰巧同词', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-perc-weak-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  seedPerception(dataDir, [percRec({ title: '机场告别', desc: '机场相拥告别，承诺回来办婚礼', slots: { what: ['机场'] } })]);
+  const sent = [];
+  const ctx = visionCtx();
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl: perceptionFetch(sent, '{"pick":1}') });
+
+  await host.handleEvent(say('哟，还知道回来'));
+
+  assert.doesNotMatch(systemOf(ctx.calls[0]), /你看到过的/, '一句「回来」不该把几天前的旧图翻出来');
+});
+
 test('需要的时候重新看一遍：他这轮没带图、命中了，就把那张图贴回去', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-reopen-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));

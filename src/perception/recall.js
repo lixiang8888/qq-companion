@@ -15,6 +15,10 @@ export const MIN_SCORE = 0.15;
 /** 超过这个分，就不只是"提一句"，而是把图贴回去让她重看一遍。 */
 export const REOPEN_SCORE = 0.4;
 
+/** 没提图的普通聊天：只有这么强的命中才值得翻旧图。
+ *  一句「回来」也能碰到旧图的标题——太低会让她把昨天的图当现在的聊。 */
+export const STRONG_MATCH_SCORE = 8;
+
 export const RECHECK_MAX_PER_HOUR = 5;
 const HOUR = 3600e3;
 
@@ -54,20 +58,17 @@ export function noteRecheck(state = {}, now = 0) {
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
-// 近窗口：这段时间里他发过的图不算"回忆"，它们还是当前话题的一部分。
-export const RECENT_MS = 24 * 3600e3;
-export const RECENT_TURNS = 30;
+// 近窗口：这段时间里他发的图不算"回忆"，它们还是当前话题的一部分。
+// 24 小时太长：昨天发的图今天每轮都挂在她眼前，她会一直把旧图当现在的聊。2 小时够一次连续对话。
+export const RECENT_MS = 2 * 3600e3;
 export const RECENT_MAX = 3;
 
 /**
- * 近窗口里的图。两条判据取并集：够新（24 小时内），或者出现在最近 30 轮对话里。
- * 只看窗口、不检索——刚聊过的东西不需要"找"。
+ * 近窗口里的图：只看时间，不检索。刚聊过的东西不需要「找」。
+ * `history` 参数留着是为了老调用方，不再按轮次放宽窗口（那会让旧图挂一整天）。
  */
-export function recentShots(records = [], { now = 0, history = [], max = RECENT_MAX } = {}) {
-  const cut24 = Number(now) - RECENT_MS;
-  const tail = (history || []).slice(-RECENT_TURNS);
-  const cutTurns = tail.length ? Number(tail[0]?.at) || 0 : 0;
-  const since = cutTurns ? Math.min(cut24, cutTurns) : cut24;
+export function recentShots(records = [], { now = 0, max = RECENT_MAX } = {}) {
+  const since = Number(now) - RECENT_MS;
   return (records || [])
     .filter((r) => (Number(r.at) || 0) >= since)
     .sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))
@@ -79,11 +80,13 @@ const hhmm = (ms) => {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 };
 
+/** 图的来源说清楚：转发进来的不是他拍的，别让她当成他的图。 */
+const sourceWord = (rec = {}) => (rec.source === 'hers' ? '你自己看到的' : rec.source === 'forward' ? '他转发来的' : '他发的');
+
 /** 近窗口那一行：用完整描述，不是标题——当下聊的就是它。 */
 export function recentLine(rec = {}, now = 0) {
   const desc = String(rec.desc || rec.title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-  const who = rec.source === 'hers' ? '你自己看到的' : '他发的';
-  return `- ${hhmm(rec.at || now)} ${who}：${desc || '一张没起名的图'}`;
+  return `- ${hhmm(rec.at || now)} ${sourceWord(rec)}：${desc || '一张没起名的图'}`;
 }
 
 /**
@@ -93,7 +96,6 @@ export function perceptionLine(rec = {}, now = 0) {
   const at = Number(rec.at) || Number(now) || 0;
   const d = new Date(at);
   const when = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  const who = rec.source === 'hers' ? '你自己看到的' : '他发的';
   const title = String(rec.title || '').trim() || String(rec.desc || '').trim().slice(0, 30) || '一张没起名的图';
-  return `- ${when} ${who}：${title}`;
+  return `- ${when} ${sourceWord(rec)}：${title}`;
 }

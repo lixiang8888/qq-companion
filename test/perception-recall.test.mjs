@@ -57,16 +57,21 @@ test('老记录缺字段（迁移来的、没有 title/slots）也不炸', () =>
 
 const recentRec = (over = {}) => ({ id: 'p_r', title: '截图', desc: '一张截图，上面是报错信息', slots: {}, at: 0, hits: 0, file: 'f.jpg', thumb: 'f.thumb.jpg', ...over });
 
-test('近窗口：24 小时内的都算，25 小时前的只在新近轮次里才留', () => {
+test('近窗口：2 小时内的都算，更早的只靠检索', () => {
   const now = 10 * 24 * 3600e3;
   const shots = [
-    recentRec({ id: 'p_new', at: now - 23 * 3600e3 }),
-    recentRec({ id: 'p_old', at: now - 25 * 3600e3 }),
+    recentRec({ id: 'p_new', at: now - 90 * 60e3 }),
+    recentRec({ id: 'p_old', at: now - 3 * 3600e3 }),
   ];
   assert.deepEqual(recentShots(shots, { now }).map((r) => r.id), ['p_new']);
-  // 最近 30 轮里出现过它 → 即使超过 24 小时也留下（那轮对话的起点比图更早）
-  const history = [{ role: 'user', text: '看这个', at: now - 26 * 3600e3 }];
-  assert.deepEqual(recentShots(shots, { now, history }).map((r) => r.id), ['p_new', 'p_old']);
+  // 昨天那张图不再自动挂在眼前（以前 24 小时窗口会每轮都提它，她会一直聊回去）
+  const yesterday = [recentRec({ id: 'p_y', at: now - 20 * 3600e3 })];
+  assert.deepEqual(recentShots(yesterday, { now }).map((r) => r.id), []);
+});
+
+test('来源说清楚：转发的图不是他发的', () => {
+  assert.match(perceptionLine({ id: 'p', title: 'x', at: 0, source: 'forward' }, 0), /他转发来的/);
+  assert.match(recentLine({ id: 'p', title: 'x', desc: 'y', at: 0, source: 'forward' }, 0), /他转发来的/);
 });
 
 test('近窗口：最多 3 条，近的在前', () => {

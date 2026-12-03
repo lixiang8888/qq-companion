@@ -28,7 +28,7 @@ import { sanitizeSecrets } from './memory/sanitize.js';
 import { search as memorySearch } from './memory/search.js';
 import { parsePerception } from './perception/slots.js';
 import { MAX_RECORDS, addRecord, createIndex, pruneCold, prunePixels, sha12, statsOf } from './perception/store.js';
-import { RECHECK_PROMPT, REOPEN_SCORE, canRecheck, candidates, noteRecheck, parsePick, perceptionLine, recentLine, recentShots } from './perception/recall.js';
+import { RECHECK_PROMPT, REOPEN_SCORE, STRONG_MATCH_SCORE, canRecheck, candidates, noteRecheck, parsePick, perceptionLine, recentLine, recentShots } from './perception/recall.js';
 import { advance, applyPlan, clockOf, createLife, HOME, homeLine, LIFE_PROMPT, lifeLine, offLine, parsePlan } from './life.js';
 import { baselineOf, composePrompt, diff as diaryDiff, dueDay, hasDiary, readDiaries, snapshot as diarySnapshot, writeDiary } from './diary.js';
 import { addUsage, createBudget, fetchBalance, LOW_BALANCE_CNY, moneyBlock, usageOf } from './budget.js';
@@ -479,10 +479,14 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const blank = { line: '', at: t };
     try {
       const idx = perceptionStore.load();
+      const q = String(text || '');
       // 每轮都搜，不看有没有「图」字：该想起的时候就想起。只有描述的老图也算候选。
+      // 但「没提图」的闲聊要够强才翻：一句「回来」也能碰到旧图标题，不能拿它当他想看图。
+      const explicit = /图|照片|截图|画面|表情|那张|这张|你看到/.test(q);
       const usable = (idx.records || []).filter((r) => r.thumb || r.file || r.desc);
       const hits = candidates(usable, text, { now: t });
       if (!hits.length) return blank;
+      if (!explicit && hits[0].score < STRONG_MATCH_SCORE) return blank;
       const best = hits[0];
       const picks = hits.map((h) => h.rec);
       let hit = picks[0];
