@@ -105,3 +105,9 @@ test('幅度太小的漂移不说出口：0.005 不配写成一句话', () => {
   assert.ok(r.applied.sensitivity < 0, `确实漂了，实际 ${r.applied.sensitivity}`);
   assert.equal(driftLine(r.state.self, Date.UTC(2026, 1, 2)), '', '这点变化看不见，就不该说成「我最近没那么在意细节了」');
 });
+
+test('5 次全挤在同一天：过了三天也不算「跨三天的模式」', () => {
+  let st = initState(T0);
+  for (let i = 0; i < 5; i++) st = notePattern(st, '被冷落', { attachment: 0.01 }, T0 + i * 1000);
+  assert.equal(eligiblePatterns(st, T0 + 3 * DAY_MS).length, 0, '同一晚爆发的不该改人格');
+});

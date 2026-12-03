@@ -26,8 +26,16 @@ export const DISTRESS_TTL_MS = 30 * 60e3;
 export function detectDistress(text) {
   const t = String(text || '');
   if (!t) return '';
-  if (DISTRESS_EXCEPT.some((x) => t.includes(x))) return '';
-  return DISTRESS.find((w) => t.includes(w)) || '';
+  for (const w of DISTRESS) {
+    const i = t.indexOf(w);
+    if (i < 0) continue;
+    // 豁免只看命中词附近：以前整句一出现习语就全放过，「想死你了，不过我今天真的不想活了」
+    // 里真正的信号被一起豁免掉了。
+    const near = t.slice(Math.max(0, i - 3), i + w.length + 3);
+    if (DISTRESS_EXCEPT.some((x) => near.includes(x))) continue;
+    return w;
+  }
+  return '';
 }
 
 /** 在状态里记一个 30 分钟窗口（纯函数，不改入参）。 */

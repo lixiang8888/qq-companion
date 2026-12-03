@@ -173,6 +173,14 @@ test('读书进度：记下书、章节、章号、感想；换书就重新算',
   assert.deepEqual(other.readTitles, ['第一章 星空中的青铜巨棺']);
 });
 
+test('没有章号的章节（番外/请假条）不能把进度清零', () => {
+  const book = { bookUrl: 'http://x/1', name: '斗破苍穹' };
+  let s = noteRead({}, { now: NOON, book, index: 4, title: '第5章 聚气散', num: 5 });
+  // 目录末尾那种没有「第 N 章」的标题：章号是 null
+  s = noteRead(s, { now: NOON + 1, book, index: 5, title: '请假条', num: null });
+  assert.equal(s.lastNum, 5, '上一章的章号要留着，不然下一轮又从第 1 章开始');
+});
+
 test('注入那一行：说清在看什么、看到哪、当时想什么', () => {
   const s = noteRead({}, { now: NOON, book: { bookUrl: 'http://x/1', name: '斗破苍穹' }, index: 2, title: '第三章', thought: '有点替他不值' });
   const line = novelLine(s, NOON + 2 * H);

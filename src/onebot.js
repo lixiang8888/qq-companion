@@ -45,16 +45,23 @@ export function createOneBot({
     if (typeof WebSocketImpl !== 'function') return setState('error', '当前运行环境没有 WebSocket');
     closedByUs = false;
     setState('connecting', url.replace(/access_token=[^&]+/, 'access_token=***'));
+    let sock;
     try {
-      ws = new WebSocketImpl(url);
+      sock = new WebSocketImpl(url);
     } catch (error) {
       return scheduleRetry(`建立连接失败：${error.message}`);
     }
-    ws.onopen = () => {
+    ws = sock;
+    // 每个 handler 都先认「这条还是不是当前连接」：restart() 是先 close 再 connect，
+    // 旧连接的 close 事件晚一拍才到，那时 closedByUs 已经复位、ws 也换了新的——
+    // 不认身份的话，旧事件会把新连接当成断线，再连一条，两条一起收消息（她回两遍）。
+    sock.onopen = () => {
+      if (ws !== sock) return;
       attempt = 0;
       setState('connected');
     };
-    ws.onmessage = (ev) => {
+    sock.onmessage = (ev) => {
+      if (ws !== sock) return;
       let data;
       try {
         data = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data));
@@ -64,8 +71,9 @@ export function createOneBot({
       if (data?.post_type) onEvent(data);
       else if (data?.echo) log(`未匹配的响应 echo=${data.echo}`);
     };
-    ws.onerror = () => { /* onclose 会紧跟着来，这里不重复报 */ };
-    ws.onclose = () => {
+    sock.onerror = () => { /* onclose 会紧跟着来，这里不重复报 */ };
+    sock.onclose = () => {
+      if (ws !== sock) return;
       ws = null;
       if (closedByUs) return setState('stopped');
       scheduleRetry('连接断开');

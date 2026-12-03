@@ -276,3 +276,18 @@ test('面板状态行在欠着的时候能看见（可核对，不是藏着的�
   st.relation.debt = 0.12;
   assert.match(stateLine(st), /欠着 0\.12/);
 });
+
+test('回落计数从最近一次伤害重新起算：一次小吵不该让戒备挂一年', () => {
+  let st = applyDamage(initState(T0), 0.05, T0).state;
+  // 安静两个月：guard 按「月」往下走，计数器攒到 2
+  st = settle(st, T0 + 61 * DAY_MS);
+  assert.ok(st.relation.guardMonths >= 2, '前提：计数器已经攒起来了');
+  const before = st.relation.guard;
+  // 又来一次小伤害
+  st = applyDamage(st, 0.05, T0 + 62 * DAY_MS).state;
+  const after = st.relation.guard;
+  assert.ok(after > before, '伤害让戒备涨了');
+  // 再安静一个月：应该开始回落，而不是因为旧计数继续锁着
+  st = settle(st, T0 + 92 * DAY_MS);
+  assert.ok(st.relation.guard < after, '安静一个月后戒备要往下走');
+});

@@ -122,3 +122,13 @@ test('没做到给什么情绪：标签是亏欠，强度随件数涨（有上�
   assert.ok(debtForMisses(1) > 0);
   assert.ok(debtForMisses(9) <= 0.3, '欠着也不会一下压死');
 });
+
+test('「我睡不着」「我睡过头了」不是「去睡了」：一句话不能把自己关机到早上', () => {
+  for (const s of ['我睡不着', '我刚睡醒', '我睡过头了', '我睡醒啦']) {
+    assert.equal(parseRhythmClaim(s), null, `「${s}」不该被当成去睡觉`);
+  }
+  // 真的说了要睡，还是要认
+  assert.equal(parseRhythmClaim('我去睡了').state, 'asleep');
+  assert.equal(parseRhythmClaim('我要睡觉了').state, 'asleep');
+  assert.equal(parseRhythmClaim('晚安').state, 'asleep');
+});

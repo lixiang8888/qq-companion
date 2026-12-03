@@ -50,7 +50,9 @@ export function eligiblePatterns(st, now) {
   const out = [];
   for (const [key, p] of Object.entries(st.self.patterns || {})) {
     const span = Math.max(0, (p.lastAt - p.firstAt) / DAY_MS);
-    if (p.hits >= PATTERN_HITS && (span >= PATTERN_SPAN_DAYS || now - p.firstAt >= PATTERN_SPAN_DAYS * DAY_MS)) {
+    // 只认真实跨度。以前还有一条「记够 3 天了也算」，于是同一晚连着吵 5 次，
+    // 三天后照样被当成「跨了 3 天的模式」记进人格——那不是模式，是一晚。
+    if (p.hits >= PATTERN_HITS && span >= PATTERN_SPAN_DAYS) {
       out.push({ key, ...p });
     }
   }

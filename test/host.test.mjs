@@ -1261,6 +1261,19 @@ test('她讲长故事可以自己接着讲：留 [续] 就再来一轮，讲完�
   assert.match(JSON.stringify(ctx.calls[1].messages), /接着讲/, '第二轮要告诉她是接着讲，不是他刚说了话');
 });
 
+test('她接着讲的时候他插话：不再往下讲，先让他说', async () => {
+  const { host } = lifeSetup(['第一段[续]', '你插话就插话吧'], NOON, { mergeWindowMs: 0 });
+  // 两条并排进来：第一条她说「还有一段」，第二条是他等不及插的话
+  const first = host.handleEvent(say('给我讲个长点的故事'));
+  const second = host.handleEvent(say('等一下，先别说了'));
+  const r1 = await first;
+  await second;
+
+  const said = host.session.snapshot().history.filter((m) => m.role === 'assistant').map((m) => m.text);
+  assert.deepEqual(said, ['第一段[续]', '你插话就插话吧'], '他开口了，她就不该再自己接着讲');
+  assert.equal(r1.continued, 0, '一轮续讲都没走');
+});
+
 // ---- 她知道你在电脑上干什么 ----
 test('开关：默认关，关着的时候一次都不去读', async () => {
   let reads = 0;
@@ -1470,6 +1483,18 @@ test('发图那一轮：正文只留「他发了一张图」，画面描述进 d
   const block = await host.memory.block({ text: '再聊点别的', parts: ['再聊点别的'], userId: '42' });
   assert.match(block, /他发了一张图/, '她得记得发过图');
   assert.doesNotMatch(block, /红裙子/, '但不能每轮都把画面念一遍');
+});
+
+test('两张图的描述都剥进 detail：记忆卡正文不混画面', async () => {
+  const { host } = setup();
+  const note = (d) => `（你看了一眼他刚发来的图：${d}。知道就行，别复述）`;
+  const text = `${note('红裙子女孩')}${note('蓝帽子男孩')}好看吗`;
+  await host.memory.block({ text, parts: [text], userId: '42' });
+
+  const rec = host.memory.card().records.at(-1);
+  assert.equal(rec.text, '他发了一张图好看吗', '第二张的描述以前会整段留在正文里');
+  assert.match(rec.detail, /红裙子/);
+  assert.match(rec.detail, /蓝帽子/);
 });
 
 test('记忆带上下文：下一轮记得上一轮他问的那句', async () => {
@@ -1794,6 +1819,30 @@ test('他说「那张图」：注入一条「你看到过的」，并且真的�
   assert.match(sys, /粉发女孩/);
   const idx = JSON.parse(readFileSync(join(dataDir, 'perception.json'), 'utf8'));
   assert.equal(idx.records[0].hits, 1, '被找回过要记一笔');
+});
+
+test('没提图就不翻旧图：一句「回来」不能把三天前的图拽回聊天', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-perc-quiet-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  seedPerception(dataDir, [percRec({
+    id: 'p_gate', sha: 'gate',
+    title: '机场告别说等他回来', desc: '机场里两个人抱在一起告别，说等他回来',
+    slots: { where: ['机场'], action: ['告别'] },
+    file: 'perception/2026-01/p_gate.jpg', thumb: 'perception/2026-01/p_gate.thumb.jpg',
+  })]);
+  const sent = [];
+  const ctx = visionCtx();
+  const fetchImpl = perceptionFetch(sent, '{"pick":1}');
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  // 一个字都没提图：旧图不该被翻出来（以前靠分数门限挡，分数随库里条数漂，等于没挡）
+  await host.handleEvent(say('哟，还知道回来'));
+  assert.doesNotMatch(systemOf(ctx.calls[0]), /你看到过的/);
+
+  // 真提了图，就该翻出来
+  await host.handleEvent(say('那张机场的图还在吗'));
+  assert.match(systemOf(ctx.calls[1]), /你看到过的/);
+  assert.match(systemOf(ctx.calls[1]), /机场告别/);
 });
 
 test('指代命中但库里没有：不注入、不报错', async () => {

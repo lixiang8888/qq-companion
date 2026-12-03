@@ -39,8 +39,10 @@ export function nextWakeAt(now, { wakeHour = 7 } = {}) {
 export function parseRhythmClaim(text) {
   const s = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (!s) return null;
+  // 必须是「去睡/要睡了」这种完成态：以前「我睡不着」「我睡醒/睡过头了」也会被当成去睡了，
+  // 她一句话就把自己关机到第二天早上，他说话还成了「把她吵醒」。
   const asleep = /(^|[，。！!？?\s])晚安/.test(s)
-    || /(我|俺)(先|去|要|该|得|就)?(睡|睡觉|睡啦|睡了)/.test(s)
+    || /(我|俺)(先|去|要|该|得|就)?(睡|睡觉)(了|啦|吧)/.test(s)
     || /(^|[，。！!？?\s])(先|去|该)睡了/.test(s);
   if (asleep) return { state: 'asleep', minutes: 0, claim: clip(s, 40) };
   const away = /(我|俺)(去|先)?(吃饭|洗澡|忙|出门|收拾|上号|上个厕所)/.test(s)

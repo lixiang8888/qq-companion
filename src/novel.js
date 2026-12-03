@@ -357,7 +357,11 @@ export function noteRead(state = {}, { now = 0, book = {}, index = 0, title = ''
     bookName: String(book.name || state.bookName || ''),
     index: Math.max(0, Math.round(Number(index) || 0)),
     title: String(title || ''),
-    lastNum: Number.isFinite(Number(num)) ? Number(num) : (sameBook ? (state.lastNum ?? null) : null),
+    // num 为 null（番外/请假条这种没有「第 N 章」的标题）不能落成 0：
+    // 以前 Number(null) 是 0，下一轮按章号从第 1 章重来，这本书就永远读不完。
+    lastNum: num === null || num === undefined || !Number.isFinite(Number(num))
+      ? (sameBook ? (state.lastNum ?? null) : null)
+      : Number(num),
     readTitles: keep.filter(Boolean).slice(0, READ_TITLES_KEEP),
     thought: pick(String(thought || '').replace(/\s+/g, ' ').trim().slice(0, 120), String(state.thought || '')),
     // 上一章的标签和锚点：注入时用来看她「刚读完是什么滋味」，也给 P2 的态度账本当输入。

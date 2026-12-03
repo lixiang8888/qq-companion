@@ -142,3 +142,31 @@ test('窗口抖动：私聊发唯一一个 shake 段；群聊直接拒绝', asyn
   assert.throws(() => sendShake(h.ob, { kind: 'group', groupId: '9' }), /私聊/);
   assert.equal(h.calls.length, 1, '被拒的那次不该发出请求');
 });
+
+// ---- 2026-12-03：restart 时旧连接的 close 是异步到的 ----
+test('restart：旧连接晚到的 close 不能把新连接当成断线再连一条', () => {
+  const sockets = [];
+  class WS {
+    constructor(url) { this.url = url; sockets.push(this); }
+    close() { /* 真 WebSocket 的 close 事件是异步派的：这里故意不立刻回调 */ }
+    open() { this.onopen?.(); }
+  }
+  const timers = [];
+  const ob = createOneBot({
+    endpoint: () => ({ wsUrl: 'ws://x/onebot/v11/ws', httpUrl: 'http://x', token: '' }),
+    WebSocketImpl: WS,
+    log: () => {},
+    onState: () => {},
+    timers: { setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout: () => {} },
+  });
+  ob.start();
+  const old = sockets[0];
+  ob.restart();
+  assert.equal(sockets.length, 2, '新连接已经建好');
+  assert.equal(ob.state, 'connecting');
+  old.onclose?.();                       // 旧连接的 close 这时才到
+  assert.equal(ob.state, 'connecting', '不能因此进入 reconnecting');
+  assert.equal(timers.length, 0, '不该排重连：那会变成两条连接一起收消息');
+  sockets[1].open();
+  assert.equal(ob.state, 'connected');
+});

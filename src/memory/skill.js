@@ -60,7 +60,8 @@ export function pruneSkills(state = {}, now = 0) {
   for (const [id, g] of Object.entries(state?.games || {})) {
     const lessons = (Array.isArray(g?.lessons) ? g.lessons : [])
       .filter((l) => l && l.text)
-      .filter((l) => l.result?.victory || t - (Number(l.at) || 0) < SKILL_LOSE_KEEP_MS);
+      // 按「最近一次用到」而不是「学会的时刻」淘汰：老招这几天还在用，就不该因为创建得早被清掉。
+      .filter((l) => l.result?.victory || t - (Number(l.lastAt) || Number(l.at) || 0) < SKILL_LOSE_KEEP_MS);
     if (!lessons.length) continue;
     games[id] = { title: String(g?.title || ''), at: Number(g?.at) || 0, lessons };
   }
@@ -76,7 +77,10 @@ export function learnSkill(state = {}, { gameId = '', title = '', text = '', at 
   const id = String(gameId || '').trim();
   const body = clip(text, SKILL_TEXT_MAX);
   if (!id || !body) return { state: state || createSkills(t), added: null };
-  const base = pruneSkills(state || createSkills(t), t);
+  // 先合并、最后再清理：以前进门先 prune，于是「20 天前学会、今天又用了一次」的那招
+  // 在合并之前就被当过期删了，重新学一遍再从零累计。
+  const source = state || createSkills(t);
+  const base = { ...source, games: { ...(source.games || {}) } };
   const out = { ...base, games: { ...(base.games || {}) } };
   const game = { title: String(title || base.games[id]?.title || ''), at: t, lessons: [...(base.games[id]?.lessons || [])] };
   const win = Boolean(result?.victory);
@@ -92,7 +96,7 @@ export function learnSkill(state = {}, { gameId = '', title = '', text = '', at 
         : (l.wins > 0 ? l.result : { victory: false, reason: result?.reason || '', decisions: Number(result?.decisions) || 0 }),
     } : l));
     out.games[id] = game;
-    return { state: out, added: null };
+    return { state: pruneSkills(out, t), added: null };
   }
   const rec = {
     id: `k_${shortHash(`${id}|${body}`)}`,
@@ -113,7 +117,7 @@ export function learnSkill(state = {}, { gameId = '', title = '', text = '', at 
       .sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
   }
   out.games[id] = game;
-  return { state: out, added: rec };
+  return { state: pruneSkills(out, t), added: rec };
 }
 
 /**
@@ -125,7 +129,7 @@ export function skillLines(state = {}, gameId = '', { now = 0, max = SKILL_INJEC
   if (!g) return [];
   const t = Number(now) || 0;
   return [...(g.lessons || [])]
-    .filter((l) => l && l.text && (l.result?.victory || t - (Number(l.at) || 0) < SKILL_LOSE_KEEP_MS))
+    .filter((l) => l && l.text && (l.result?.victory || t - (Number(l.lastAt) || Number(l.at) || 0) < SKILL_LOSE_KEEP_MS))
     .sort((a, b) => (Number(b.wins) || 0) - (Number(a.wins) || 0) || (Number(b.lastAt) || 0) - (Number(a.lastAt) || 0))
     .slice(0, Math.max(0, max))
     .map((l) => String(l.text));

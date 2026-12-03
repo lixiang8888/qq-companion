@@ -79,3 +79,13 @@ test('面板统计：几款游戏、几条、几条赢过', () => {
   assert.equal(st.games[0].games ?? st.games[0].lessons, 2);
   assert.equal(st.games[0].won, 1);
 });
+
+test('20 天前学会、今天还在用的招：不能按「学得早」清掉', () => {
+  const old = NOW - 20 * 24 * 3600e3;
+  let s = learnSkill(createSkills(old), { gameId: 'g1', title: '点灯', text: '先按行从下往上消', at: old, result: lose }).state;
+  // 最近一局又用了同一招（合并只更新 lastAt/uses）
+  s = learnSkill(s, { gameId: 'g1', title: '点灯', text: '先按行从下往上消', at: NOW, result: lose }).state;
+  const p = pruneSkills(s, NOW);
+  assert.equal(p.games.g1?.lessons.length, 1, '还在用的招要留着');
+  assert.equal(skillLines(p, 'g1', { now: NOW }).length, 1, '下一局也该注入它');
+});

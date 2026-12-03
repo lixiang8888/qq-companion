@@ -28,7 +28,7 @@ import { sanitizeSecrets } from './memory/sanitize.js';
 import { search as memorySearch } from './memory/search.js';
 import { parsePerception } from './perception/slots.js';
 import { MAX_RECORDS, addRecord, createIndex, pruneCold, prunePixels, sha12, statsOf } from './perception/store.js';
-import { RECHECK_PROMPT, REOPEN_SCORE, STRONG_MATCH_SCORE, canRecheck, candidates, noteRecheck, parsePick, perceptionLine, recentLine, recentShots } from './perception/recall.js';
+import { RECHECK_PROMPT, REOPEN_SCORE, canRecheck, candidates, noteRecheck, parsePick, perceptionLine, recentLine, recentShots } from './perception/recall.js';
 import { advance, applyPlan, clockOf, createLife, HOME, homeLine, LIFE_PROMPT, lifeLine, offLine, parsePlan } from './life.js';
 import { baselineOf, composePrompt, diff as diaryDiff, dueDay, hasDiary, readDiaries, snapshot as diarySnapshot, writeDiary } from './diary.js';
 import { addUsage, createBudget, fetchBalance, LOW_BALANCE_CNY, moneyBlock, usageOf } from './budget.js';
@@ -296,7 +296,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   /** 每轮：先按天结算记忆卡，再渲染「过去」，最后把这句记下来（主人私聊）。 */
   const recallLog = [];
   // 图注是这个形状，发给他之前贴在他那句话前面（见 vision.js 的 withImageText）。
-  const IMAGE_NOTE = /^（你看了一眼他刚发来的图：([\s\S]*?)知道就行，别复述）/;
+  const IMAGE_NOTE = /（你看了一眼他(?:刚发来的|转发来的第 \d+ 张)图：([\s\S]*?)知道就行，别复述）/g;
   // 她说「还有一段」（[续]）时，下一轮只给她这一句：直接接着说，别重来也别问他。
   const CONTINUE_NOTE = '【接着讲】上一条已经发出去了，接着往下说：别从头、别重复上面说过的，'
     + '别问他、别说「我继续」这种话。这段讲完就停；要是后面还有，末尾再写 [续]。';
@@ -387,10 +387,14 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const h = Number.isFinite(heat) ? heat : (Number(mood?.intensity) || 0) / 2;
     for (const part of parts) {
       const raw = sanitizeSecrets(part);
-      const pic = IMAGE_NOTE.exec(raw);
-      // 画面描述不进正文：存「他发了一张图」，细节放 detail——否则每轮上下文里都有画面。
-      const text = pic ? `他发了一张图${raw.slice(pic[0].length).replace(/\s+/g, ' ').trim()}` : raw;
-      card = remember(card, text, { now: t, owner, direct: true, mood, heat: h, askedBy, detail: pic ? pic[1] : '' });
+      // 画面描述（可能不止一段：两张图、或者引用一句再发图）整段从正文里剥掉：
+      // 正文只留「他发了一张图」，细节放 detail。以前只剥开头第一段，第二段描述就成了
+      // 「他说的话」进记忆卡，下一轮她就把画面当他的原话接。
+      const pics = [...raw.matchAll(IMAGE_NOTE)].map((m) => String(m[1] || '').trim()).filter(Boolean);
+      const text = pics.length
+        ? `他发了一张图${raw.replace(IMAGE_NOTE, ' ').replace(/\s+/g, ' ').trim()}`
+        : raw;
+      card = remember(card, text, { now: t, owner, direct: true, mood, heat: h, askedBy, detail: pics.join(' / ') });
       // 从他的原话里抽长期规矩/偏好（只抽他自己说出口的，出处就是刚记下的这条）。
       if (owner) {
         const learned = learnSemantic(semanticStore.load(), text, { now: t, memoryId: card.records.at(-1)?.id ?? '' });
@@ -480,13 +484,15 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     try {
       const idx = perceptionStore.load();
       const q = String(text || '');
-      // 每轮都搜，不看有没有「图」字：该想起的时候就想起。只有描述的老图也算候选。
-      // 但「没提图」的闲聊要够强才翻：一句「回来」也能碰到旧图标题，不能拿它当他想看图。
+      // 他真提到图才去翻旧图。以前靠一个「命中分门限」挡闲聊，但 BM25 的分数随库里条数涨：
+      // 库里几十张时门限根本够不着（等于从没翻过），库大了又随便一句话就过。一句话冷不冷
+      // 和「他是不是在说一张图」不是一回事——「回来」也能在旧图标题里碰到同一个词。
+      // 刚发过的图不走这里：近窗口（recentShots）本来就会带给她。
       const explicit = /图|照片|截图|画面|表情|那张|这张|你看到/.test(q);
+      if (!explicit) return blank;
       const usable = (idx.records || []).filter((r) => r.thumb || r.file || r.desc);
       const hits = candidates(usable, text, { now: t });
       if (!hits.length) return blank;
-      if (!explicit && hits[0].score < STRONG_MATCH_SCORE) return blank;
       const best = hits[0];
       const picks = hits.map((h) => h.rec);
       let hit = picks[0];
@@ -613,6 +619,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   let pendingQuestions = [];
   // 他每说一轮 +1：她「接着讲」讲一半他一开口，就停下——可以说，但不能抢麦。
   let turnSeq = 0;
+  // 他有没有新动静（含带图/转发这种要先下载的）。续讲时看这个停：消息是排队处理的，
+  // turnSeq 要等他那轮真正开始才 +1——等那时候，她已经把三段都讲完了。
+  let inboundSeq = 0;
   // 这一轮「翻到的原话」。只有他明显在回忆时才去翻，翻完这一轮就清掉。
   let recallLines = '';
   // 这一轮「他隔了很久才回」。真事，只活这一轮——太久没回她就不提了（那句已经收掉）。
@@ -639,14 +648,15 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   let facesReady = false;
   async function ensureFaceNames({ force = false } = {}) {
     if (facesReady && !force) return;
-    facesReady = true;
     const cached = facesStore.load();
     const fresh = cached?.at && now() - cached.at < 7 * 86400e3;
     if (cached && (cached.byId || cached.map)) {
       setFaceNames(cached.byId || cached.map);
       setEmojiNames(cached.byEmoji || {});
-      if (fresh && !force) return;
+      if (fresh && !force) { facesReady = true; return; }
     }
+    // 失败不置位：启动那一刻网关可能还没起来，心跳会隔十分钟重试。
+    // 以前先把标志置真，一次失败就整场都拿不到表情名，她只会说「[表情]」。
     try {
       const r = await onebot.call('fetch_sys_faces', {});
       const byId = {};
@@ -665,6 +675,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       setFaceNames(byId);
       setEmojiNames(byEmoji);
       facesStore.save({ at: now(), byId, byEmoji, map: byId });
+      facesReady = true;
     } catch (e) {
       log.warn?.(`拉表情名单失败：${e.message}`);
     }
@@ -2422,8 +2433,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 她真正做过的事：给她的素材只在「真有的东西」和「真做过的事」里挑，
     // 不然编出来的家当下一句追问就对不上（真机编过一次「换了个绿萝的盆」，还编了整间屋子）。
     const real = [];
+    // novelLine 返回的是一整句（不是 {text}），以前按对象取 .text，读书这条永远进不来。
     const nl = novelLine(novelStore.load(), t);
-    if (nl?.text) real.push(nl.text);
+    if (nl) real.push(nl);
     const gl = gameRecordLine(readGameState(), t);
     if (gl?.text) real.push(gl.text);
     if (hasDiary(dataDir, dayKeyOf(t))) real.push('今天的日记已经写过了');
@@ -3063,6 +3075,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   }
 
   async function handleEvent(ev) {
+    inboundSeq += 1;
     const poke = normalizePoke(ev);
     if (poke) return reactToPoke(poke);
     const msg = normalizeMessage(ev);
@@ -3080,6 +3093,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     if (msg.text.length > MAX_INBOUND_CHARS) {
       msg.text = `${msg.text.slice(0, MAX_INBOUND_CHARS)}…（后面太长，没看完）`;
     }
+    // 这一轮的序号钉在消息上：续讲时用它判断「他说过新的话了没有」。
+    msg.inboundSeq = inboundSeq;
     // 只有带图、带视频、带转发或带引用时才先异步补信息；纯文本必须同步入队，
     // 否则连发合并的窗口会晚一个微任务才开（测试钉着这条）。
     const needsWork = imageSegmentsOf(msg.segments).length > 0
@@ -3094,6 +3109,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   async function processBatch(batch) {
     turnSeq += 1;
     const myTurn = turnSeq;
+    // 上一轮要是中途抛了（模型/网关失败），贴回去的图还留在数组里：不清掉，
+    // 这一轮会把她上一轮想重看的那张图再塞一遍，她就又聊回旧图了。
+    pendingImages.length = 0;
     const msg = { ...batch.last, text: mergeTexts(batch.texts), parts: batch.texts };
     // 他出声了：说「晚点再想」的那个计划作废。
     pokeStore.save(noteSaidByUser(pokeStore.load()));
@@ -3156,17 +3174,18 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 表现就是「话题快的时候有时候一句话发不出来」。
     const parts = splitReply(act.text);
     if (!parts.length && !act.stickers.length) log.warn?.('模型返回了空内容，这一轮她没有说话');
+    let sent = 0;
     for (const part of parts) {
-      try { await sleep(plan.delayMs); await sendText(onebot, msg, part); }
+      try { await sleep(plan.delayMs); await sendText(onebot, msg, part); sent += 1; }
       catch (e) {
         // 发失败不能吞掉这一句，更不能吞掉后面几句：宁可重试一次、慢两秒。
         log.warn?.(`发言失败：${e.message}，重试一次`);
-        try { await sleep(plan.delayMs * 2); await sendText(onebot, msg, part); }
+        try { await sleep(plan.delayMs * 2); await sendText(onebot, msg, part); sent += 1; }
         catch (e2) { log.warn?.(`这一句没发出去：${e2.message}`); }
       }
     }
     // 说出口的话要付体力（她不是永动机）：一轮只扣一次，按总字数算；没发出去的不算。
-    if (act.text) companion.noteSpoke(act.text);
+    if (sent > 0) companion.noteSpoke(act.text);
     // 表情另起一条：OneBot 的 image 段不能和文字合并成一个气泡。
     const sticker = act.stickers.length ? await sendSticker(msg, act.stickers[0]) : null;
 
@@ -3217,22 +3236,26 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 念头不在这里冒：挂在十分钟一次的心跳上（一次小调用，跟着刚才的话题走），
     // 免得每一句话后面都追一次调用，也免得和他的回话抢时间。
     // 她自己决定「还有一段」（上一轮末尾写了 [续]）：不用等他开口，再调一次让她接着说。
-    // 上限 rounds 次；他一开口（turnSeq 变了）就停——她有权接着讲，没权抢麦。
+    // 上限 rounds 次；他一开口就停——她有权接着讲，没权抢麦。
+    // 判断用「他有没有新动静」：连发合并进同一批的不算（那是同一句话还没说完），
+    // 之后进来的任何一条（含图/转发/戳一戳）都算——它们会排在队列后面等。
     const maxContinue = Math.max(0, Math.min(6, Number(config.session?.continueRounds ?? 3)));
+    const myInbound = Number(msg.inboundSeq) || 0;
+    const interrupted = () => myTurn !== turnSeq || inboundSeq !== myInbound;
     let cur = act;
     let continued = 0;
     for (; cur.cont && cur.text && continued < maxContinue; continued += 1) {
       await sleep(plan.delayMs);
-      if (myTurn !== turnSeq) break;
+      if (interrupted()) break;
       let raw = '';
       try { raw = await session.continue(CONTINUE_NOTE); }
       catch (e) { log.warn?.(`她接着讲没讲成：${e.message}`); break; }
-      if (myTurn !== turnSeq) break;
+      if (interrupted()) break;
       const next = parseActions(raw);
       if (!next.text && !next.stickers.length) break;
       if (next.text) appendTranscript(dataDir, { at: now(), role: 'assistant', text: next.text });
       for (const part of splitReply(next.text)) {
-        if (myTurn !== turnSeq) break;
+        if (interrupted()) break;
         try { await sleep(plan.delayMs); await sendText(onebot, msg, part); }
         catch (e) {
           log.warn?.(`接着讲的那句没发出去：${e.message}，重试一次`);
@@ -3246,7 +3269,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       }
       cur = next;
     }
-    return { ...r, sent: parts.length, plan, sticker, continued, merged: batch.texts.length };
+    return { ...r, sent, plan, sticker, continued, merged: batch.texts.length };
   }
 
   const saveConfig = (patch = {}) => {    const before = { onebot: { ...(config.onebot || {}) }, enabled: config.enabled };
@@ -3501,6 +3524,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     enqueue(refreshInsights).catch((e) => log.warn?.(`周自述出错：${e.message}`));
     enqueue(refreshBalance).catch((e) => log.warn?.(`查余额出错：${e.message}`));
     enqueue(refreshPerception).catch((e) => log.warn?.(`图片清理出错：${e.message}`));
+    // 启动时没拉到表情名单（网关还没起来就失败过）：心跳里补，拉到了就不再调。
+    if (!facesReady) enqueue(ensureFaceNames).catch((e) => log.warn?.(`补拉表情名单出错：${e.message}`));
     // 她自己的时间：一轮只做一件事（先看他，再决定看书还是玩游戏）——以前是几条通道各跑各的。
     decideIntent().catch((e) => log.warn?.(`她自己的时间出错：${e.message}`));
     // 每天最多一次的「想一想」：从真反应里长出她自己的念头。十秒钟的内心活动，不占她的时间。

@@ -98,3 +98,10 @@ test('面板一行：有记录才显示，过期不说', () => {
   // 过期（超过 48 小时）就当没发生：她不会拿两天前的事当「我刚看了」。
   assert.equal(biliLine(st, NOW + SESSION_TTL + 1), null);
 });
+
+test('「没核实到」+ 一次真失败：不能凑成两次失败封一天', () => {
+  let st = createBiliRecords();
+  st = noteSend(st, { at: NOW, day: DAY, kind: 'comment', text: 'a', ok: false, reason: 'not-verified' });
+  st = noteSend(st, { at: NOW + 1, day: DAY, kind: 'comment', text: 'b', ok: false, reason: 'no-csrf' });
+  assert.equal(st.lastSendFailDay, '', '只有一次硬失败，不该封');
+});

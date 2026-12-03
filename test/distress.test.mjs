@@ -26,6 +26,11 @@ test('习语不算：想死我了、想死你、想死这需求', () => {
   assert.equal(detectDistress('想死了这需求'), '');
 });
 
+test('习语和真信号在同一句里：只豁免习语那一段，别整句放过', () => {
+  assert.equal(detectDistress('想死你了，不过我今天真的不想活了'), '不想活');
+  assert.equal(detectDistress('我想死你，但我不想活了'), '不想活');
+});
+
 test('普通抱怨不命中：累、烦、难过都不算', () => {
   for (const s of ['今天好累', '烦死了', '我很难过']) assert.equal(detectDistress(s), '');
   assert.equal(detectDistress(''), '');

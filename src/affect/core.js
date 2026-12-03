@@ -222,6 +222,9 @@ export function applyDamage(st, weight, now) {
   r.residual += d;
   r.dayDamage += d;
   r.lastDamageAt = now;
+  // 回落计数按「最近一次伤害」重新起算：不清的话，之前攒下的月数还在，
+  // 一次小吵之后就得好几个月（甚至一年多）guard 才肯往下走。
+  r.guardMonths = 0;
   return { state: next, applied: d };
 }
 
