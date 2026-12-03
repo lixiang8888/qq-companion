@@ -82,6 +82,13 @@ const BOUNDARY_NOTE = `【关于撩和尺度】
 你不主动升级——不主动把话题往身上引，也不主动说露骨的词。他不追，你就当没发生过。
 如果他逼得紧了，你会有点恼，而不是顺着往下走。`;
 
+// 连载：她可以自己决定一段讲完再讲一段，不用等他开口（2026-12-03，用户要的「自主对话」）。
+// 判断权在她手里：末尾留 [续] 就再给她一轮，不留就停；上限在 host 的 continueRounds。
+const SERIAL_NOTE = `【想接着说就自己说】
+他让你讲长的东西（故事、来龙去脉、很长的一段解释）时，一条讲不完就分几条发。
+每一段最后都写 [续]（单独一个标记，别解释它、别写进句子），直到你讲完——最后一段不写。
+[续] 不是给他看的字，是他的系统会接着让你说；别为了多用一次硬写，也别拿它刷屏。`;
+
 // 现实边界：她知道自己活在网上，也知道他的动作只是聊天框里的字。
 // 以前没有这一条：她能说出「我是 DeepSeek」，却会承诺「回来我给你摊手抓饼」，
 // 到了那天就现编一个揉面的现场，后来他问「你房间什么样」又现编一间。
@@ -152,7 +159,7 @@ export function createLocalSession({
   // 她说了 `[查:…]` 之后要重答一次，重答时还是同一轮，图还得在眼前。
   let lastImages = [];
 
-  const systemOf = (context = '') => [typeof system === 'function' ? system() : system, SYSTEM_SUFFIX, MEMORY_PROTOCOL, TIME_NOTE, BOUNDARY_NOTE, REALITY_NOTE, summary ? `【更早的对话摘要】${summary}` : '', droppedNote ? `【更早的对话】${droppedNote}` : '', context]
+  const systemOf = (context = '') => [typeof system === 'function' ? system() : system, SYSTEM_SUFFIX, MEMORY_PROTOCOL, TIME_NOTE, BOUNDARY_NOTE, REALITY_NOTE, SERIAL_NOTE, summary ? `【更早的对话摘要】${summary}` : '', droppedNote ? `【更早的对话】${droppedNote}` : '', context]
     .filter(Boolean).join('\n\n');
 
   async function compact() {
@@ -290,6 +297,29 @@ export function createLocalSession({
         // 这里不再归档：这一版可能被 retry 换掉，而第一版从来没发出去过。
         // 真正发出去之后由 host 归档。
       }
+      save();
+      return clean;
+    },
+
+    /**
+     * 接着上一句自己往下说：不假装他又说了一句，也不动历史里的用户消息。
+     * 只在她说「还有一段」（[续]）时由 host 调；一次完整调用，产出下一段。
+     */
+    async continue(context = '') {
+      const msgs = withStamps(history, now());
+      let reply;
+      try {
+        // 正常情况：历史最后一条是她自己，让她直接往下接。
+        reply = await complete({ system: systemOf(context), messages: msgs });
+      } catch (e) {
+        // 有的接口不接受「最后一条是 assistant」：补一条临时提示再试，不写进历史。
+        reply = await complete({
+          system: systemOf(context),
+          messages: [...msgs, { role: 'user', text: '（他没说话，你接着上一段往下讲。）' }],
+        });
+      }
+      const clean = stripTimeStamps(String(reply ?? '').trim());
+      if (clean) history.push({ role: 'assistant', text: clean, at: now() });
       save();
       return clean;
     },

@@ -65,6 +65,14 @@ test('晚点回：默认 20 分钟，带分钟数也认，夹在 5~360', () => {
   assert.equal(mixed.deferMinutes, 30);
 });
 
+test('续：这一段没讲完，标记剔掉、留一个 cont', () => {
+  const a = parseActions('故事还没讲完[续]');
+  assert.equal(a.text, '故事还没讲完');
+  assert.equal(a.cont, true);
+  assert.equal(parseActions('讲完了').cont, undefined);
+  assert.ok(!parseActions('还没完[续]').text.includes('[续]'), '标记不能发给他');
+});
+
 test('没标记时返回形状不变（不凭空多出 silent/deferMinutes 键）', () => {
   const a = parseActions('今天好累');
   assert.deepEqual(Object.keys(a).sort(), ['books', 'searches', 'stickers', 'text']);

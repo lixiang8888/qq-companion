@@ -170,7 +170,7 @@ const DEFAULT_CONFIG = {
   persona: '小鲸鱼',
   // 2026-11-23 放宽一次：聊得越多，越不该把最近的原文/记忆压得太狠。
   // compactAt 60 条才考虑压缩、最近 36 小时的原话一句不压、最多留 240 条、摘要上限 1600 字。
-  session: { compactAt: 60, keepRecent: 24, keepHours: 36, maxRecent: 240, summaryMaxChars: 1600, replyDelayMs: 800 },
+  session: { compactAt: 60, keepRecent: 24, keepHours: 36, maxRecent: 240, summaryMaxChars: 1600, replyDelayMs: 800, continueRounds: 3 },
   // 每轮注入的记忆块上限（字符）。2200 装 40~60 条，3600 大约能装 60~90 条。
   memory: { maxChars: 3600 },
   // 他那边在干什么。默认关：这件事该由他自己决定开不开。
@@ -297,6 +297,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   const recallLog = [];
   // 图注是这个形状，发给他之前贴在他那句话前面（见 vision.js 的 withImageText）。
   const IMAGE_NOTE = /^（你看了一眼他刚发来的图：([\s\S]*?)知道就行，别复述）/;
+  // 她说「还有一段」（[续]）时，下一轮只给她这一句：直接接着说，别重来也别问他。
+  const CONTINUE_NOTE = '【接着讲】上一条已经发出去了，接着往下说：别从头、别重复上面说过的，'
+    + '别问他、别说「我继续」这种话。这段讲完就停；要是后面还有，末尾再写 [续]。';
   // 一次调用拿三样：标题、完整描述、结构化语义槽。描述不能少——这一轮的正文靠它。
   const PERCEPTION_PROMPT = '用中文只回一个 JSON，不要解释、不要代码围栏：'
     + '{"title":"不超过 30 字的一句话标题","desc":"一两句话描述画面里有什么、有没有文字","slots":{"who":[],"what":[],"where":[],"action":[],"look":[]}}。'
@@ -604,6 +607,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
 
   // 他问过、她还没答的问题。内存里存着就够：重启后丢掉，比追一笔旧账好。
   let pendingQuestions = [];
+  // 他每说一轮 +1：她「接着讲」讲一半他一开口，就停下——可以说，但不能抢麦。
+  let turnSeq = 0;
   // 这一轮「翻到的原话」。只有他明显在回忆时才去翻，翻完这一轮就清掉。
   let recallLines = '';
   // 这一轮「他隔了很久才回」。真事，只活这一轮——太久没回她就不提了（那句已经收掉）。
@@ -3083,6 +3088,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
 
   /** 一轮：可能来自一条消息，也可能是刚才连发的几条。 */
   async function processBatch(batch) {
+    turnSeq += 1;
+    const myTurn = turnSeq;
     const msg = { ...batch.last, text: mergeTexts(batch.texts), parts: batch.texts };
     // 他出声了：说「晚点再想」的那个计划作废。
     pokeStore.save(noteSaidByUser(pokeStore.load()));
@@ -3205,7 +3212,37 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     }
     // 念头不在这里冒：挂在十分钟一次的心跳上（一次小调用，跟着刚才的话题走），
     // 免得每一句话后面都追一次调用，也免得和他的回话抢时间。
-    return { ...r, sent: parts.length, plan, sticker, merged: batch.texts.length };
+    // 她自己决定「还有一段」（上一轮末尾写了 [续]）：不用等他开口，再调一次让她接着说。
+    // 上限 rounds 次；他一开口（turnSeq 变了）就停——她有权接着讲，没权抢麦。
+    const maxContinue = Math.max(0, Math.min(6, Number(config.session?.continueRounds ?? 3)));
+    let cur = act;
+    let continued = 0;
+    for (; cur.cont && cur.text && continued < maxContinue; continued += 1) {
+      await sleep(plan.delayMs);
+      if (myTurn !== turnSeq) break;
+      let raw = '';
+      try { raw = await session.continue(CONTINUE_NOTE); }
+      catch (e) { log.warn?.(`她接着讲没讲成：${e.message}`); break; }
+      if (myTurn !== turnSeq) break;
+      const next = parseActions(raw);
+      if (!next.text && !next.stickers.length) break;
+      if (next.text) appendTranscript(dataDir, { at: now(), role: 'assistant', text: next.text });
+      for (const part of splitReply(next.text)) {
+        if (myTurn !== turnSeq) break;
+        try { await sleep(plan.delayMs); await sendText(onebot, msg, part); }
+        catch (e) {
+          log.warn?.(`接着讲的那句没发出去：${e.message}，重试一次`);
+          try { await sleep(plan.delayMs * 2); await sendText(onebot, msg, part); }
+          catch (e2) { log.warn?.(`这一句还是没发出去：${e2.message}`); }
+        }
+      }
+      if (next.text) companion.noteSpoke(next.text);
+      if (next.stickers.length) {
+        try { await sendSticker(msg, next.stickers[0]); } catch (e) { log.warn?.(`接着讲的表情没发出去：${e.message}`); }
+      }
+      cur = next;
+    }
+    return { ...r, sent: parts.length, plan, sticker, continued, merged: batch.texts.length };
   }
 
   const saveConfig = (patch = {}) => {    const before = { onebot: { ...(config.onebot || {}) }, enabled: config.enabled };

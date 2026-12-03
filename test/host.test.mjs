@@ -1252,6 +1252,15 @@ test('她绕回来了：连着三轮催睡，第三轮之后要点她一下', as
   assert.match(systemOf(ctx.calls[3]), /你已经绕回来了/);
 });
 
+test('她讲长故事可以自己接着讲：留 [续] 就再来一轮，讲完就停', async () => {
+  const { ctx, host } = lifeSetup(['第一段[续]', '第二段[续]', '第三段讲完了'], NOON, { mergeWindowMs: 0 });
+  await host.handleEvent(say('给我讲个长点的故事'));
+  const said = host.session.snapshot().history.filter((m) => m.role === 'assistant').map((m) => m.text);
+  assert.deepEqual(said, ['第一段[续]', '第二段[续]', '第三段讲完了'], '她自己接了两轮，第三段没 [续] 就停');
+  assert.equal(ctx.calls.length, 3, '一共三轮，不无限自说自话');
+  assert.match(JSON.stringify(ctx.calls[1].messages), /接着讲/, '第二轮要告诉她是接着讲，不是他刚说了话');
+});
+
 // ---- 她知道你在电脑上干什么 ----
 test('开关：默认关，关着的时候一次都不去读', async () => {
   let reads = 0;

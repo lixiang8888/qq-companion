@@ -13,6 +13,18 @@ function fake({ reply = '嗯', summary = '早先聊过猫' } = {}) {
   return { calls, complete };
 }
 
+test('接着讲：不假装他说了话，只多一条她的', async () => {
+  const { complete } = fake({ reply: '接着往下说' });
+  const s = createLocalSession({ complete, system: 'x' });
+  await s.prompt('p', '给我讲个故事');
+  const before = s.snapshot().history.length;
+  assert.equal(await s.continue('【接着讲】'), '接着往下说');
+  const hist = s.snapshot().history;
+  assert.equal(hist.length, before + 1);
+  assert.equal(hist.at(-1).role, 'assistant');
+  assert.equal(hist.filter((m) => m.role === 'user').length, 1, '他没说话，就不能多一条用户消息');
+});
+
 test('压缩失败：留下原因，不丢历史（以前这里什么都没记）', async () => {
   const complete = async ({ system }) => {
     if (/压成一段摘要/.test(system || '')) throw new Error('boom: 400');
