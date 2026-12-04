@@ -264,6 +264,22 @@ test('提示文本：外面真发生了什么，写在明处，且脱敏', () =>
   assert.ok(!composePokePrompt({ clock: '13:00' }).includes('外面真的发生了什么'));
 });
 
+// 2026-12-04：两天三次主动开场都是「刚看了章书…」，用户听不懂。她要有一栏最近的
+// 开场白对照，并且默认先说你们之间的事，自己的书/游戏/视频只当补充。
+test('主动开场：最近说过的事不再当由头，先说你们之间的事', () => {
+  const t = composePokePrompt({
+    clock: '13:00', idle: '他已经 4 小时没跟你说话了', lastLine: '晚安',
+    recentOpeners: [{ at: 1, text: '刚看完一章书，最后卡特掏戒指' }, { at: 2, text: '刚看了章书，夜莺掉下去' }],
+  });
+  assert.match(t, /你最近主动跟他说过/);
+  assert.match(t, /卡特掏戒指/);
+  assert.match(t, /别拿上面这些事再开头/);
+
+  const plain = composePokePrompt({ clock: '13:00' });
+  assert.match(plain, /能从他最近说过的事、你们约好的事说起/, '没有记录时也要有共同话题优先');
+  assert.doesNotMatch(plain, /你最近主动跟他说过/, '没有记录就不加那一栏');
+});
+
 test('记账：真的调了模型才算「想过」，跨日归零', () => {
   const day = new Date(2026, 0, 1, 13, 0, 0).getTime();
   const a = noteTick({}, { now: day, events: 2 });

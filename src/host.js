@@ -2600,6 +2600,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       // 「有话说」这条通道的燃料：到她嘴边还没说出口的事。
       drive: driveLine(drives),
       loopLines,
+      // 最近主动说过的几句：别隔几个小时又用同一个由头。
+      recentOpeners: state.recentOpeners || [],
     });
 
     // 这是一次独立调用，不碰主历史：写进去，她就真会以为自己听过那句系统提醒。
@@ -2700,8 +2702,13 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const sp = intentsOn() ? detectSpoken(intentStore.load(), decided.message, t) : { state: null, spoken: [] };
       if (sp.spoken.length) intentStore.save(sp.state);
     }
+    // 记住这次的开场白：下一次别用同一个由头（真机里两天三次「刚看了章书…」）。
+    const openers = sent
+      ? [...(withThought.recentOpeners || []), { at: t, text: String(decided.message).slice(0, 40) }].slice(-3)
+      : (withThought.recentOpeners || []);
     pokeStore.save(notePoked({
-      state: withThought, now: t, active: Boolean(g.active), night: g.night === true,
+      state: { ...withThought, recentOpeners: openers },
+      now: t, active: Boolean(g.active), night: g.night === true,
       breaking: g.break === true, share: route === 'share',
     }));
     decisionsLog({

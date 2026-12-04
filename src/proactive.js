@@ -341,7 +341,7 @@ export function pokeGate({ now, cfg = DEFAULTS, history = [], lastUserAt = 0, st
 }
 
 /** 给她的「自己想想」提示。不是用户消息，她看完不该当成他说过这句。 */
-export function composePokePrompt({ clock = '', idle = '', lastLine = '', hint = '', inner = '', doing = '', events = [], feel = '', waiting = '', drive = '', loopLines = [] } = {}) {
+export function composePokePrompt({ clock = '', idle = '', lastLine = '', hint = '', inner = '', doing = '', events = [], feel = '', waiting = '', drive = '', loopLines = [], recentOpeners = [] } = {}) {
   const lines = [`【这是你自己在想，不是他说的】现在 ${clock}，${idle}。`];
   if (doing) lines.push(`你此刻：${sanitizeSecrets(doing).slice(0, 60)}。`);
   // 她说过一句还没人接：那是真事，写给她看，免得隔了几个小时又从头问一遍。
@@ -349,6 +349,15 @@ export function composePokePrompt({ clock = '', idle = '', lastLine = '', hint =
   // 情绪占主导：开不开口、说得急不急，得带着此刻的心情，不是只看时钟。
   if (feel) lines.push(`你现在的状态：${sanitizeSecrets(feel).slice(0, 40)}。话会跟着这个状态变，但别说出来。`);
   if (lastLine) lines.push(`你们最后说的一句是：「${sanitizeSecrets(lastLine).slice(0, 120)}」。`);
+  // 共同话题优先：她有自己的一摊事（书/游戏/视频），但主动找他时先说你们之间的，
+  // 不然开场永远是「刚看了章书…」（真机：两天三次同一个模板，他根本听不懂）。
+  lines.push('能从他最近说过的事、你们约好的事说起，就先说那个；你自己的书/游戏/视频只当补充。');
+  // 最近主动说过的几句：写给她看，别隔几个小时又拿同一件事开头。
+  if (recentOpeners?.length) {
+    lines.push('【你最近主动跟他说过】');
+    for (const o of recentOpeners.slice(-3)) lines.push(`- ${sanitizeSecrets(String(o?.text || '')).slice(0, 40)}`);
+    lines.push('别拿上面这些事再开头，换个由头。');
+  }
   // 这些是外面真的变了的几件事（屏幕、天气、时间、记忆、钱），不是抽出来的剧情。
   // 有就写在明处：她的念头得有个来处，否则就只会说「我想你了」。
   if (events?.length) {

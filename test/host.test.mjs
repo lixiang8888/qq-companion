@@ -2842,6 +2842,9 @@ test('有话说：手里有件没说的事 + 他安静够久，她自己开口�
   const p = host.proactive.state();
   assert.equal(p.share.n, 1, '「有话说」单独计数');
   assert.equal(p.decisions.at(-1).action, 'speak');
+  // 记下这次的开场白：下一次主动搭话提示里会提醒她别再用同一个由头
+  assert.equal(p.recentOpeners.length, 1, '记下这次的开场白');
+  assert.match(p.recentOpeners[0].text, /地蛋/);
 });
 
 test('有话说：没挑中手里那件事就不发（不许退化成「在吗」）', async () => {
