@@ -1515,6 +1515,26 @@ test('记忆带上下文：下一轮记得上一轮他问的那句', async () =>
   assert.match(systemOf(ctx.calls[1]), /他说过：「金发那个叫什么」/);
 });
 
+test('她书里的东西标成「只有你知道」：他没读过那本书', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-mine-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  // 她读到第 3 章：这些材料他那边没有（真机里她问「你连人是谁都忘了」，那本书他没读过）
+  writeFileSync(join(dataDir, 'novel.json'), JSON.stringify({
+    bookUrl: 'http://x/1', bookName: '放开那个女巫', index: 2, title: '第三章 陨落的天才',
+    lastNum: 3, at: NOON - 2 * 3600e3, readTitles: ['第三章 陨落的天才'],
+  }));
+  const sent = [];
+  const fetchImpl = async (url, init) => gwOk(sent, init?.body);
+  const ctx = fakeCtx({ replies: ['嗯'] });
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  await host.handleEvent(say('在吗'));
+
+  const sys = systemOf(ctx.calls[0]);
+  assert.match(sys, /【你自己在看的小说\/念头｜只有你知道，他没有这些材料】/);
+  assert.match(sys, /放开那个女巫/, '书本身还是要给她');
+});
+
 test('面板表情：图能看见、名字能改、试发真的发出去', async () => {  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-sticker-panel-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
   writeFileSync(join(dataDir, 'stickers.json'), JSON.stringify({

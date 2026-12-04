@@ -970,6 +970,10 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const near = withPicture ? [] : recentShots(perceptionStore.load().records, { now: t, history: session.snapshot().history });
     const shotLines = [...near.map((r) => recentLine(r, t)), shot.line].filter(Boolean).slice(0, 3);
     const mind = mindLine(novelStore.load(), t);
+    // 只有她这边有的东西（书/游戏/B站/念头/回顾）：他没读过、没看过，也不知道。
+    // 不标清楚她就会当共同记忆用——真机里用户问「卡特是谁啊」，她回「前面讲了半天，
+    // 你连人是谁都忘了」，可那本书他根本没读过。
+    const mineBlock = (what, text) => (text ? `【${what}｜只有你知道，他没有这些材料】\n${text}` : '');
     // 每一块都交代「生于何时、能活多久」。以前这里是一个裸数组，谁新加一块就默认永久有效——
     // 周自述和人格叙事都能一年后还在说「最近」。规矩现在由 fresh.js 强制。
     return assemble([
@@ -989,9 +993,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       blk('perception', shotLines.length ? `【你看到过的】（图片，不是他这一轮发的；你当时真的看过）\n${shotLines.join('\n')}` : '', t, 5 * MINUTE),
       blk('screen', screenLine(screenNow, t, { ttl: sTtl }), Number(screenNow?.at) || t, sTtl),
       blk('awake', awakeLine(), t),
-      blk('insights', renderInsights(ins, t), insightsLastAt(ins) || t, INSIGHT_TTL),
+      blk('insights', mineBlock('你上周的自我回顾', renderInsights(ins, t)), insightsLastAt(ins) || t, INSIGHT_TTL),
       // 她自己心里冒出来的念头：情绪上来了才有；不用说出来，但它在。
-      blk('impulse', renderImpulses(impulseStore.load(), t), t),
+      blk('impulse', mineBlock('你心里的念头', renderImpulses(impulseStore.load(), t)), t),
       // 她手里还没完成的事：想说没说的、答应过的。每轮现算，过期的不进（render 里按 now 过滤）。
       blk('intent', intentsOn() ? renderIntentBlock(intentStore.load(), t) : '', t),
       blk('promise', intentsOn() ? renderPromiseBlock(intentStore.load(), t) : '', t),
@@ -1007,13 +1011,13 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       blk('money', moneyNow(), t),
       // 她自己看的书：念头 / 对书态度 / 读到哪，三选一——一轮塞三段读书内容，
       // 读起来像日志不像人。每条自带自己的有效期，过期就别提（「最近在看」过期就是谎话）。
-      blk('novel', mind.text, mind.at, mind.ttl),
+      blk('novel', mineBlock('你自己在看的小说/念头', mind.text), mind.at, mind.ttl),
       // 他聊到书里的人/事：从她真读过的章节里翻原文（翻不到就不写）。
-      blk('novelrecall', recallNovel(msg?.text), t),
+      blk('novelrecall', mineBlock('你读过的原文', recallNovel(msg?.text)), t),
       // 她自己的游戏：上一局打到哪、最好成绩。跟书一样有自己的有效期，过期就不许说「最近在打」。
-      (() => { const g = gameRecordLine(readGameState(), t); return blk('game', g.text, g.at, g.ttl); })(),
+      (() => { const g = gameRecordLine(readGameState(), t); return blk('game', mineBlock('你自己玩的游戏', g.text), g.at, g.ttl); })(),
       // 她自己的 B 站：最近刷到什么。也是真事，过期就不许说「我刚看了」。
-      (() => { const b = biliRecordLine(readBiliState(), t); return blk('bilibili', b?.text || '', b?.at || t, 48 * 3600e3); })(),
+      (() => { const b = biliRecordLine(readBiliState(), t); return blk('bilibili', mineBlock('你自己刷的 B 站', b?.text || ''), b?.at || t, 48 * 3600e3); })(),
     ], { now: t });
   }
 
