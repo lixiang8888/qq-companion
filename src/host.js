@@ -52,6 +52,7 @@ import { appendBehavior, entryOf, readBehavior, statsText, weekStats, WEEK_MS } 
 import { STUCK_LINE, looksStuck, situationText, situationsFor, systemPersona } from './persona.js';
 import { composeLayers, decideTurnLine } from './context-layers.js';
 import { HOUR, MINUTE, assemble, blk } from './fresh.js';
+import { createLock } from './lock.js';
 import { renderPanel } from './panel.js';
 import { rollbackTraits } from './affect/personality.js';
 import { replyPlan } from './affect/behavior.js';
@@ -1503,7 +1504,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         const left = READING_EMOTION_DAY_MAX - emotionToday;
         if (left <= 0) { log.info?.('读书的情绪额度今天用完了，这一章只记感想'); emo = null; }
         else if (left < emo.intensity) emo = { ...emo, intensity: left };
-        if (emo) store.save(pushEmotion(aff, emo, t));
+        // 写的时候重读：这一章读了十几秒，中间他可能说过话（夸/凶），那些心情和关系的改动
+        // 不能被开读前的旧快照整份盖掉（2026-12-04 审计发现的覆盖 bug）。
+        if (emo) store.save(pushEmotion(settle(store.load(), t), emo, t));
       }
 
       // 这本书在她心里涨了还是跌了。读到一个新的章，就不算「读完了」。
@@ -1921,7 +1924,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       ? parseGameReaction(text, material)
       : { thought: '', label: '', intensity: 0, anchor: '', anchored: false };
     const emo = gameEmotion(reaction);
-    if (emo) store.save(pushEmotion(aff, emo, t));
+    // 写的时候重读：这一局打了十几秒，中间他可能说过话——旧快照不能把他的改动盖掉。
+    if (emo) store.save(pushEmotion(settle(store.load(), t), emo, t));
     // 强感触进记忆：带热度、封顶 0.5——她自己的游戏不该和他说的话抢记忆权重。
     if (reaction.anchored && (reaction.intensity === 3 || (['爽', '触动', '酸'].includes(reaction.label) && reaction.intensity >= 2))) {
       memoryStore.save(remember(memoryStore.load(), `玩《${game.title}》：${result.facts}，你记住的是「${reaction.anchor}」`, {
@@ -2105,7 +2109,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       ? parseGameReaction(text, material, { tag: '看' })
       : { thought: '', label: '', intensity: 0, anchor: '', anchored: false };
     const emo = gameEmotion(reaction);
-    if (emo) store.save(pushEmotion(aff, emo, t));
+    // 写的时候重读：刷这一场的十几秒里他可能说过话——旧快照不能把他的改动盖掉。
+    if (emo) store.save(pushEmotion(settle(store.load(), t), emo, t));
     // 强感触进记忆：跟游戏一个口径、同一个热度上限。
     if (reaction.anchored && (reaction.intensity === 3 || (['爽', '触动', '酸'].includes(reaction.label) && reaction.intensity >= 2))) {
       memoryStore.save(remember(memoryStore.load(), `刷 B 站：${result.facts}，你记住的是「${reaction.anchor}」`, {
@@ -2218,7 +2223,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     try {
       if (pick === 'read') {
         const before = Number(novelStore.load().at) || 0;
-        await readNovelIfBored();
+        await novelLock(readNovelIfBored);
         // 书没读成（后端没起、书都读完了）就换游戏：人也会这样，书翻不开就去玩一局。
         // 不这样做的话，后端挂着的半天里她每轮都"选看书"，然后什么都没干。
         if ((Number(novelStore.load().at) || 0) === before && canPlay) {
@@ -2776,6 +2781,11 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     queue = run.catch(() => {});
     return run;
   };
+
+  // 读书相关的任务单独一把锁：读书（写进度/章节档案）和「想一想」（写念头）都会整份写
+  // novel.json，同一心跳里并发跑就会互相盖掉（2026-12-04 审计）。只锁这两个任务，
+  // 不锁消息——他的消息不能等在书后面。
+  const novelLock = createLock();
 
   // 连发合并：攒够一个安静窗口再开一轮。窗口 0 表示不合并（每条立刻一轮，测试用）。
   const mailbox = createMailbox({
@@ -3546,7 +3556,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 她自己的时间：一轮只做一件事（先看他，再决定看书还是玩游戏）——以前是几条通道各跑各的。
     decideIntent().catch((e) => log.warn?.(`她自己的时间出错：${e.message}`));
     // 每天最多一次的「想一想」：从真反应里长出她自己的念头。十秒钟的内心活动，不占她的时间。
-    thinkIfBored().catch((e) => log.warn?.(`想一想出错：${e.message}`));
+    novelLock(thinkIfBored).catch((e) => log.warn?.(`想一想出错：${e.message}`));
     // 她说了话没人接：给她一个很轻的「被晾」，只改语气；每一句没回最多一次，一天最多两次。
     try { noteLeftOnRead(t); } catch (e) { log.warn?.(`记被晾失败：${e.message}`); }
     // 念头：这一阵她情绪有没有上来、之前那个念头平复了没有。十分钟一次够细了。
@@ -3882,7 +3892,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     log.info?.(`qq-companion：面板 ${panelUrl}`);
   } catch { /* 诊断日志失败不影响启动 */ }
 
-  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load(), semantic: () => semanticStore.load(), skills: () => skillStore.load(), timeline: (n = 10) => readEvents(dataDir, { limit: Number(n) || 10 }), search: (q, n = 10) => searchEvents(readEvents(dataDir, { limit: 0 }), String(q || ''), { limit: Number(n) || 10, now: now() }) }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => readNovelIfBored(), think: () => thinkIfBored(), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec), fill: (n = 40) => novelFill({ n }) }, game: { state: () => readGameState(), play: () => playGameIfBored(), test: (id) => enqueue(() => runGame(now(), { forceId: String(id || '') })), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, bilibili: { state: () => readBiliState(), play: () => playBilibiliIfBored(), line: () => biliRecordLine(readBiliState(), now()) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
+  return { companion, onebot, session, handleEvent, proactive: { tick: tickProactive }, life: { refresh: () => enqueue(refreshLife), state: () => advance(lifeStore.load(), now()), line: () => lifeBlock() }, diary: { refresh: () => enqueue(refreshDiary), list: (n = 3) => readDiaries(dataDir, { limit: n }) }, budget: { state: () => budgetStore.load(), refresh: () => enqueue(refreshBalance) }, alive: { before: aliveBefore, bootAt, line: () => awakeLine() }, insights: { state: () => insightsStore.load(), refresh: () => enqueue(refreshInsights) }, qzone: { state: () => qzoneStore.load(), evaluate: () => enqueue(evaluatePost), comments: () => enqueue(refreshQzoneComments), publish: (text, opts) => qzonePublish(onebot, text, opts), remove: (tid) => qzoneRemove(onebot, tid) }, proactive: { tick: tickProactive, state: () => pokeStore.load(), check: pokeNow }, impulse: { state: () => impulseStore.load(), refresh: () => enqueue(refreshImpulse) }, intents: { state: () => intentStore.load(), refresh: () => enqueue(refreshIntents), line: () => renderIntentBlock(intentStore.load(), now()), promises: () => renderPromiseBlock(intentStore.load(), now()) }, rhythm: { state: () => rhythmStore.load(), line: () => rhythmLine(rhythmStore.load(), now()) }, dailyPlan: { refresh: () => enqueue(refreshDailyPlan) }, tick: () => heartbeat(), memory: { block: memoryBlock, card: () => memoryStore.load(), semantic: () => semanticStore.load(), skills: () => skillStore.load(), timeline: (n = 10) => readEvents(dataDir, { limit: Number(n) || 10 }), search: (q, n = 10) => searchEvents(readEvents(dataDir, { limit: 0 }), String(q || ''), { limit: Number(n) || 10, now: now() }) }, perception: { cleanup: () => enqueue(refreshPerception), stats: () => statsOf(perceptionStore.load()) }, novel: { state: () => novelStore.load(), read: () => novelLock(readNovelIfBored), think: () => novelLock(thinkIfBored), line: () => novelLine(novelStore.load(), now()), mind: () => mindLine(novelStore.load(), now()), look: (spec) => lookBookSpec(spec), fill: (n = 40) => novelFill({ n }) }, game: { state: () => readGameState(), play: () => playGameIfBored(), test: (id) => enqueue(() => runGame(now(), { forceId: String(id || '') })), line: () => gameRecordLine(readGameState(), now()), catalog: () => games.map((g) => ({ id: g.id, title: g.title, kind: g.kind })) }, bilibili: { state: () => readBiliState(), play: () => playBilibiliIfBored(), line: () => biliRecordLine(readBiliState(), now()) }, pastime: () => pastimeIfBored(), intent: () => decideIntent(), get config() { return config; }, dataDir };
 }
 
 function loadConfig(file, log) {

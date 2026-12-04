@@ -227,6 +227,43 @@ test('读书：引到了原文、情绪就真的进状态，注入里也带着�
   assert.match(host.novel.line(), /闷/);
 });
 
+// 2026-12-04 审计：读书/游戏/刷B站都是「开头 load 整份 → await 十几秒 → 整份 save」。
+// 他在这期间说的话（夸/凶）会被开读前的旧快照整份盖掉。现在写回时重读。
+test('读书那十几秒里他夸了她：这份加温不能被读书的旧快照盖掉', async () => {
+  const body = '　　他紧握手掌，尖锐的指甲深深的刺进了掌心之中，带来一阵阵钻心的疼痛。'.repeat(6);
+  const { host, ctx, tick } = novelSetup({
+    replies: ['嗯', '看着「刺进了掌心」那段，心里有点闷。[读:闷 2 继续]', '宝宝你真棒，我最喜欢你了'],
+    chapters: [{ index: 0, title: '第一章 陨落的天才' }],
+    content: () => body,
+  });
+  const ev = (text) => ({ post_type: 'message', message_type: 'private', user_id: 42, raw_message: text, time: Math.floor(Date.now() / 1000) });
+  await host.handleEvent(ev('早'));
+  const before = host.companion.snapshot().relation.trust;
+
+  // 让读书的第一次模型调用卡住；卡住期间他夸她一句
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let held = 0;
+  const orig = ctx.llm.stream.bind(ctx.llm);
+  ctx.llm.stream = (opts) => (async function* () {
+    held += 1;
+    if (held === 1) await gate;
+    for await (const c of orig(opts)) yield c;
+  })();
+
+  tick(3 * 3600e3);
+  const reading = host.novel.read();
+  for (let i = 0; i < 100 && held === 0; i += 1) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(held, 1, '读书的调用已经开始（卡在 gate 上）');
+  await host.handleEvent(ev('宝宝你真棒'));
+  const mid = host.companion.snapshot().relation.trust;
+  assert.ok(mid > before, `夸她应该加温，实际 ${before} → ${mid}`);
+  release();
+  await reading;
+  const after = host.companion.snapshot().relation.trust;
+  assert.ok(after >= mid - 1e-9, `读书写完不能把加温盖回去：${mid} → ${after}`);
+});
+
 test('读书：引不出原文的反应不推情绪（感想照存）', async () => {
   const body = '　　正文很长很长。'.repeat(40);
   const { host, tick } = novelSetup({
