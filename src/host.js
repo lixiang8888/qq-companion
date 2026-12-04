@@ -50,6 +50,7 @@ import { comment as qzoneComment, detail as qzoneDetail, freshComments, publish 
 import { appendTranscript, looksLikeRecall, readTranscript, recallLine, searchTranscript } from './transcript.js';
 import { appendBehavior, entryOf, readBehavior, statsText, weekStats, WEEK_MS } from './behavior-log.js';
 import { STUCK_LINE, looksStuck, situationText, situationsFor, systemPersona } from './persona.js';
+import { composeLayers, decideTurnLine } from './context-layers.js';
 import { HOUR, MINUTE, assemble, blk } from './fresh.js';
 import { renderPanel } from './panel.js';
 import { rollbackTraits } from './affect/personality.js';
@@ -970,18 +971,12 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const near = withPicture ? [] : recentShots(perceptionStore.load().records, { now: t, history: session.snapshot().history });
     const shotLines = [...near.map((r) => recentLine(r, t)), shot.line].filter(Boolean).slice(0, 3);
     const mind = mindLine(novelStore.load(), t);
-    // 只有她这边有的东西（书/游戏/B站/念头/回顾）：他没读过、没看过，也不知道。
-    // 不标清楚她就会当共同记忆用——真机里用户问「卡特是谁啊」，她回「前面讲了半天，
-    // 你连人是谁都忘了」，可那本书他根本没读过。
-    const mineBlock = (what, text) => (text ? `【${what}｜只有你知道，他没有这些材料】\n${text}` : '');
-    // 每一块都交代「生于何时、能活多久」。以前这里是一个裸数组，谁新加一块就默认永久有效——
-    // 周自述和人格叙事都能一年后还在说「最近」。规矩现在由 fresh.js 强制。
-    return assemble([
+    const sit = situationsFor(msg?.text, { at: t });
+    // 上下文分三层（context-layers.js）：共享（两个人都知道）/私域（只有她这边有）/决策（这一轮怎么接）。
+    // 以前十几个块拼成一段平文，模型分不清哪条"他也知道"——把他两天前的原话当现在说、
+    // 把自己书里的人当共同话题。私域层不再逐块贴「只有你知道」：一句话结构，比九句补丁结实。
+    const shared = assemble([
       blk('clock', clockLine(t), t),
-      // 她在睡/在忙/刚被吵醒：这是「她此刻在不在」的事实，不是心情。
-      blk('rhythm', rhythmLine(rhythmStore.load(), t), t),
-      blk('situation', situationText(personaFull(), situationsFor(msg?.text, { at: t })), t),
-      blk('stuck', looksStuck(said) ? STUCK_LINE : '', t),
       // 天气是几小时前查的：过了半天还在说，就是拿早上的天说下午的话。
       blk('weather', weatherTextLine, Number(w?.at) || t, 12 * HOUR),
       blk('facts', factLine(latestFact(factsStore.load(), t)), t),
@@ -993,15 +988,6 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       blk('perception', shotLines.length ? `【你看到过的】（图片，不是他这一轮发的；你当时真的看过）\n${shotLines.join('\n')}` : '', t, 5 * MINUTE),
       blk('screen', screenLine(screenNow, t, { ttl: sTtl }), Number(screenNow?.at) || t, sTtl),
       blk('awake', awakeLine(), t),
-      blk('insights', mineBlock('你上周的自我回顾', renderInsights(ins, t)), insightsLastAt(ins) || t, INSIGHT_TTL),
-      // 她自己心里冒出来的念头：情绪上来了才有；不用说出来，但它在。
-      blk('impulse', mineBlock('你心里的念头', renderImpulses(impulseStore.load(), t)), t),
-      // 她手里还没完成的事：想说没说的、答应过的。每轮现算，过期的不进（render 里按 now 过滤）。
-      blk('intent', intentsOn() ? renderIntentBlock(intentStore.load(), t) : '', t),
-      blk('promise', intentsOn() ? renderPromiseBlock(intentStore.load(), t) : '', t),
-      blk('life', await lifeBlock(), t),
-      // 她的房间只有这一间：有这一行，她说的「我屋里」才不会每次都换一间。
-      blk('home', homeLine(), t),
       blk('stickers', namesLine(stickerStore.load().items), t),
       (() => {
         const stk = stickerStore.load();
@@ -1009,16 +995,36 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       })(),
       blk('pending', pendingLine(pendingQuestions), t),
       blk('money', moneyNow(), t),
+    ], { now: t });
+    const own = assemble([
+      // 她在睡/在忙/刚被吵醒：这是「她此刻在不在」的事实，不是心情。
+      blk('rhythm', rhythmLine(rhythmStore.load(), t), t),
+      blk('insights', renderInsights(ins, t), insightsLastAt(ins) || t, INSIGHT_TTL),
+      // 她自己心里冒出来的念头：情绪上来了才有；不用说出来，但它在。
+      blk('impulse', renderImpulses(impulseStore.load(), t), t),
+      // 她手里还没完成的事：想说没说的、答应过的。每轮现算，过期的不进（render 里按 now 过滤）。
+      blk('intent', intentsOn() ? renderIntentBlock(intentStore.load(), t) : '', t),
+      blk('promise', intentsOn() ? renderPromiseBlock(intentStore.load(), t) : '', t),
+      blk('life', await lifeBlock(), t),
+      // 她的房间只有这一间：有这一行，她说的「我屋里」才不会每次都换一间。
+      blk('home', homeLine(), t),
       // 她自己看的书：念头 / 对书态度 / 读到哪，三选一——一轮塞三段读书内容，
       // 读起来像日志不像人。每条自带自己的有效期，过期就别提（「最近在看」过期就是谎话）。
-      blk('novel', mineBlock('你自己在看的小说/念头', mind.text), mind.at, mind.ttl),
+      blk('novel', mind.text, mind.at, mind.ttl),
       // 他聊到书里的人/事：从她真读过的章节里翻原文（翻不到就不写）。
-      blk('novelrecall', mineBlock('你读过的原文', recallNovel(msg?.text)), t),
+      blk('novelrecall', recallNovel(msg?.text), t),
       // 她自己的游戏：上一局打到哪、最好成绩。跟书一样有自己的有效期，过期就不许说「最近在打」。
-      (() => { const g = gameRecordLine(readGameState(), t); return blk('game', mineBlock('你自己玩的游戏', g.text), g.at, g.ttl); })(),
+      (() => { const g = gameRecordLine(readGameState(), t); return blk('game', g.text, g.at, g.ttl); })(),
       // 她自己的 B 站：最近刷到什么。也是真事，过期就不许说「我刚看了」。
-      (() => { const b = biliRecordLine(readBiliState(), t); return blk('bilibili', mineBlock('你自己刷的 B 站', b?.text || ''), b?.at || t, 48 * 3600e3); })(),
+      (() => { const b = biliRecordLine(readBiliState(), t); return blk('bilibili', b?.text || '', b?.at || t, 48 * 3600e3); })(),
     ], { now: t });
+    // 决策层放最后：场合 + 打转提示 + 这一轮的接法（规则先定，正文再生成）。
+    const decision = assemble([
+      blk('situation', situationText(personaFull(), sit), t),
+      blk('stuck', looksStuck(said) ? STUCK_LINE : '', t),
+      blk('strategy', decideTurnLine({ situations: sit, pending: pendingQuestions, text: msg?.text }), t),
+    ], { now: t });
+    return composeLayers({ shared, private: own, decision });
   }
 
   /**

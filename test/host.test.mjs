@@ -1515,7 +1515,7 @@ test('记忆带上下文：下一轮记得上一轮他问的那句', async () =>
   assert.match(systemOf(ctx.calls[1]), /他说过：「金发那个叫什么」/);
 });
 
-test('她书里的东西标成「只有你知道」：他没读过那本书', async () => {
+test('她书里的东西在私域层：他没读过那本书', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-mine-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
   // 她读到第 3 章：这些材料他那边没有（真机里她问「你连人是谁都忘了」，那本书他没读过）
@@ -1531,8 +1531,19 @@ test('她书里的东西标成「只有你知道」：他没读过那本书', as
   await host.handleEvent(say('在吗'));
 
   const sys = systemOf(ctx.calls[0]);
-  assert.match(sys, /【你自己在看的小说\/念头｜只有你知道，他没有这些材料】/);
+  assert.match(sys, /【你们之间的事】/, '共享层要在');
+  assert.match(sys, /【你这边的事】/, '私域层要在');
   assert.match(sys, /放开那个女巫/, '书本身还是要给她');
+  assert.ok(sys.indexOf('【你这边的事】') < sys.indexOf('放开那个女巫'), '书要落在私域层里');
+});
+
+test('上下文分三层：他卡住时，决策层给出这一轮的接法', async () => {
+  const { ctx, host } = lifeSetup(['嗯'], NOON, { mergeWindowMs: 0 });
+  await host.handleEvent(say('卡特是谁啊'));
+  const sys = systemOf(ctx.calls[0]);
+  assert.match(sys, /【这一轮怎么接】/, '决策层要在');
+  assert.match(sys, /只解释/, '决策层要说清这轮不推进剧情');
+  assert.ok(sys.indexOf('【你们之间的事】') < sys.indexOf('【这一轮怎么接】'), '决策层放最后');
 });
 
 test('他说「听不懂/这是谁」：这一轮先交代，不许接着往下讲新剧情', async () => {
