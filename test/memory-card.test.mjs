@@ -256,6 +256,26 @@ test('记忆：他的话带钟点，她自己的记录不带', () => {
   assert.ok(!/\[今天 \d{2}:\d{2}\]/.test(line), '她自己的活动不报钟点');
 });
 
+// 2026-12-04 真机：她把我 12-03 说的「没看到你前面发给我的戳一戳」当成自己现在要说的话
+// 发了出去。根子是他的原话在记忆块里没有归属，只是一行裸句子。
+test('记忆标明归属：他的话写「他说过」，不是她此刻要说的话', () => {
+  const at = new Date(2026, 5, 1, 23, 30).getTime();
+  const his = remember(createCard(0), '没看到你前面发给我的戳一戳', { now: at, owner: true });
+  const text = render(his, { now: at + 60e3 });
+  assert.match(text, /他说过：「没看到你前面发给我的戳一戳」/);
+  assert.match(text, /别照抄成自己此刻要说的话/, '规矩要写在她眼前');
+
+  // 短回复带「你刚说…答：」已经交代过来龙去脉，不重复加
+  const qa = remember(createCard(0), '她叫菲比', { now: at, owner: true, askedBy: '金发那个叫什么' });
+  const qaLine = render(qa, { now: at + 60e3 }).split('\n')[1];   // 只看记忆那一行，尾注里本来就有「他说过」
+  assert.match(qaLine, /你刚说「金发那个叫什么」，答：她叫菲比/);
+  assert.doesNotMatch(qaLine, /他说过/);
+
+  // 她自己看到/想到的不加：那是她的记忆，不是他说的
+  const seen = remember(createCard(0), '看《放开那个女巫》第一章，看到「你好」', { now: at, source: 'seen' });
+  assert.doesNotMatch(render(seen, { now: at + 60e3 }).split('\n')[1], /他说过/);
+});
+
 test('记忆注入的说明写清：带钟点的是他说话的时刻', () => {
   const card = remember(createCard(0), '他说他小时候在河边长大', { now: 1000, owner: true });
   const text = render(card, { now: 1000 + 60e3 });

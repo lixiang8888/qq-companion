@@ -1511,6 +1511,8 @@ test('记忆带上下文：下一轮记得上一轮他问的那句', async () =>
   const rec = host.memory.card().records.at(-1);
   assert.equal(rec.text, '她叫菲比');
   assert.equal(rec.askedBy, '金发那个叫什么', '「她」是谁，得跟着那句话一起记住');
+  // 记忆块里他的话要标明来源：不然她会把他的旧原话当成自己此刻要说的话（2026-12-04 真机）
+  assert.match(systemOf(ctx.calls[1]), /他说过：「金发那个叫什么」/);
 });
 
 test('面板表情：图能看见、名字能改、试发真的发出去', async () => {  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-sticker-panel-'));

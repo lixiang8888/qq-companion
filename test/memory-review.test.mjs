@@ -61,7 +61,7 @@ test('selectForPrompt 返回的 picks 就是文本里那几条，且不超预算
   let card = createCard(T0);
   for (let i = 0; i < 30; i++) card = remember(card, `第 ${i} 条要记的事，长度差不多`, { now: T0 + i });
   const { text, lines, picks } = selectForPrompt(card, { now: T0 + 1000, maxChars: 220 });
-  assert.ok(text.length <= 220 + 80, '正文只有那几行，头尾固定字样另算');
+  assert.ok(text.length <= 220 + 140, '正文只有那几行，头尾固定字样另算（尾注 12-04 加了归属说明）');
   assert.ok(lines.length > 0 && picks.length === lines.length);
   for (const r of picks) assert.ok(text.includes(r.text), '选中的必须真的写进文本');
 });

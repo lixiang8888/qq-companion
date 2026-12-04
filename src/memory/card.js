@@ -430,16 +430,23 @@ export function selectForPrompt(card, { now = 0, maxChars = 2200, query = '' } =
     // 带上他当时那句话：不然「她叫菲比」里的「她」是谁，只能靠她猜。
     // 只给短片段加——长句自己带够了信息，实测每条要多花 45 字，2200 字预算会少装二十多条。
     const ask = String(r.askedBy || '').trim();
-    const line = ask && String(r.text).length <= 12
+    // 他的话必须标明是谁说的：以前是一张无归属清单，模型会把他两天前的原话当成
+    // 自己此刻要说的话发出去（真机：2026-12-04 她把我 12-03 说的「没看到你前面发给我
+    // 的戳一戳」原样发了出去）。带「你刚说…答：」的那种已经交代过来龙去脉，不重复加。
+    const qa = Boolean(ask) && String(r.text).length <= 12;
+    const line = qa
       ? `- [${when}]${tag} 你刚说「${ask}」，答：${r.text}`
-      : `- [${when}]${tag} ${r.text}`;
+      : r.source === 'said'
+        ? `- [${when}]${tag} 他说过：「${r.text}」`
+        : `- [${when}]${tag} ${r.text}`;
     if (used + line.length > maxChars) break;
     lines.push(line);
     picks.push(r);
     used += line.length + 1;
   }
   const text = lines.length
-    ? `【你记得的事】\n${lines.join('\n')}\n（这些是以前的事，不是他刚说的；带钟点的都是他说话的时刻，没钟点的是我自己看到、想到的。记不清就说记不清，别编时间。）`
+    ? `【你记得的事】\n${lines.join('\n')}\n（这些是以前的事，不是他刚说的；带钟点的都是他说话的时刻，没钟点的是我自己看到、想到的。
+写「他说过：」的是他的原话——可以引用（「你说过『…』」），但别照抄成自己此刻要说的话。记不清就说记不清，别编时间。）`
     : '';
   return { text, lines, picks };
 }
