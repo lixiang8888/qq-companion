@@ -83,6 +83,27 @@ test('情境拼装：只拼命中的那几段，没命中就是空串', () => {
   assert.equal(situationText(OLD, ['long']), '', '老人格卡没有情境段，拼不出来也不能硬编');
 });
 
+// 2026-12-04：他说「我都听不懂你讲的是什么」，她换了一段同书剧情；他问「卡特是谁啊」，
+// 她反过来说「你连人是谁都忘了」。这两种场合要停下来交代，不是接着往下讲。
+test('场合：他没跟上 / 他要听故事，卡里没写也要按内置规矩来', () => {
+  const noon = new Date(2026, 0, 1, 14, 0, 0).getTime();
+  assert.ok(situationsFor('卡特是谁啊', { at: noon }).includes('confused'));
+  assert.ok(situationsFor('我都听不懂你讲的是什么', { at: noon }).includes('confused'));
+  assert.ok(!situationsFor('你今天干嘛了', { at: noon }).includes('confused'));
+  assert.ok(situationsFor('给我讲个睡前故事', { at: noon }).includes('story'));
+
+  const conf = situationText(OLD, ['confused']);
+  assert.match(conf, /交代清楚/);
+  assert.match(conf, /别接着往下讲新情节/);
+  assert.match(situationText(OLD, ['story']), /不是你在读的那本书/);
+
+  // 卡里真写了这一段，就按卡里的来，内置那条不掺和
+  const defined = '## 情境\n### confused\n· 卡里自己写的做法\n';
+  const own = situationText(defined, ['confused']);
+  assert.match(own, /卡里自己写的做法/);
+  assert.doesNotMatch(own, /别接着往下讲新情节/);
+});
+
 test('打转检测：三条同义句命中，三条不同话题不命中', () => {
   assert.equal(looksStuck(['去睡吧', '快去睡吧', '去睡啦']), true);
   assert.equal(looksStuck(['我在吃饭', '今天好累', '那个电影挺好看']), false);

@@ -1535,6 +1535,22 @@ test('她书里的东西标成「只有你知道」：他没读过那本书', as
   assert.match(sys, /放开那个女巫/, '书本身还是要给她');
 });
 
+test('他说「听不懂/这是谁」：这一轮先交代，不许接着往下讲新剧情', async () => {
+  const { ctx, host } = lifeSetup(['嗯'], NOON, { mergeWindowMs: 0 });
+  await host.handleEvent(say('卡特是谁啊'));
+  const sys = systemOf(ctx.calls[0]);
+  assert.match(sys, /【这一轮的场合】/);
+  assert.match(sys, /交代清楚/);
+  assert.match(sys, /别接着往下讲新情节/);
+});
+
+test('他要听睡前故事：提示里分清「讲给他的故事」和「你在读的书」', async () => {
+  const { ctx, host } = lifeSetup(['嗯'], NOON, { mergeWindowMs: 0 });
+  await host.handleEvent(say('给我讲个睡前故事'));
+  const sys = systemOf(ctx.calls[0]);
+  assert.match(sys, /不是你在读的那本书/);
+});
+
 test('面板表情：图能看见、名字能改、试发真的发出去', async () => {  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-sticker-panel-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
   writeFileSync(join(dataDir, 'stickers.json'), JSON.stringify({

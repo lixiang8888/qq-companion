@@ -25,7 +25,23 @@ export const SITUATION_RULES = [
   ['long', /讲讲|说说|讲个|讲一段|故事|详细|展开|多讲|细说|从头说/],
   ['soothe', /哄|睡不着|失眠|安慰|抱抱|陪我睡|想哭|难受/],
   ['play', /装作|扮演|假装|模仿|换个语气|换个调子|用.{0,8}语气|学.{0,8}(语气|说话|讲话)|装(?!什么|啥|作|得)/],
+  // 他没跟上：2026-12-04 真机里她说「卡特是谁啊」→她回「前面讲了半天，你连人是谁都忘了」，
+  // 然后继续讲同一条剧情线。这个场合要的是「停下来交代」，不是接着往下讲。
+  ['confused', /听不懂|没听懂|没听懂你|没看懂|没明白|谁啊|啥意思|什么意思|说人话|说明白点|没跟上|你讲的.{0,4}(是|啥)/],
+  // 他要的是"讲给他听的故事"，不是"你在读的那本书"。
+  ['story', /讲个故事|讲故事|讲段故事|睡前故事|编个故事|哄我睡/],
 ];
+
+/**
+ * 人格卡里没写这种场合时的兜底。场合本身是这套系统的规矩（不是某个角色卡的），
+ * 所以即使卡里没有对应 `###` 段落，也该生效；卡里写了就按卡里的来。
+ */
+const BUILTIN_SITUATIONS = {
+  confused: '他没跟上：先用一两句话把人和事交代清楚（谁、发生了什么），再问他还要不要听。'
+    + '别接着往下讲新情节，也别怪他忘了——那是你第一次讲。',
+  story: '他要的是讲给他听的故事，不是你在读的那本书：书里的人物他不认识；要讲书就先交代清楚，'
+    + '不然就现编一个他能听懂的故事。',
+};
 
 const norm = (s) => String(s ?? '').replace(/\r\n/g, '\n');
 
@@ -108,6 +124,12 @@ export function situationText(persona, keys = []) {
   if (!want.size) return '';
   const p = splitPersona(persona);
   const lines = p.situations.filter((s) => s.key && want.has(s.key)).map((s) => `· ${s.body}`);
+  // 卡里没写这种场合时用内置那条：场合规矩是这套系统的，不该因为某张卡没写就失效。
+  const covered = new Set(p.situations.filter((s) => s.key).map((s) => s.key));
+  for (const k of want) {
+    if (covered.has(k) || !BUILTIN_SITUATIONS[k]) continue;
+    lines.push(`· ${BUILTIN_SITUATIONS[k]}`);
+  }
   if (!lines.length) return '';
   return `【这一轮的场合】（这一轮是这种场合，按这里说的来；它不是新规矩，是这个场合下的默认）\n${lines.join('\n')}`;
 }
