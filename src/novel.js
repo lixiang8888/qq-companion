@@ -56,6 +56,30 @@ export function cleanText(raw) {
   return lines.join('\n');
 }
 
+const CN_DIGIT = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const CN_UNIT = { 十: 10, 百: 100, 千: 1000 };
+
+/**
+ * 标题里的章号：「第三百五十八章」→358，「第 12 章」→12，「番外 一」→null。
+ *
+ * 2026-12-04 真机：老代码只认阿拉伯数字，而真书目录写的是中文数字，于是章号全成了 0/null：
+ * 「按章号走」（去重、缺章提示）从没生效过，`lastNum` 也被写成 0；再拿 0 当"读到第 0 章"，
+ * 就会跳回第 1 章重读。
+ */
+export function numOfTitle(title) {
+  const m = /第\s*([0-9]+|[零〇一二两三四五六七八九十百千]{1,8})\s*[章节回]/.exec(String(title || ''));
+  if (!m) return null;
+  if (/^[0-9]+$/.test(m[1])) return Number(m[1]);
+  let total = 0;
+  let cur = 0;
+  for (const ch of m[1]) {
+    if (CN_DIGIT[ch] !== undefined) { cur = CN_DIGIT[ch]; continue; }
+    if (CN_UNIT[ch] !== undefined) { total += (cur || 1) * CN_UNIT[ch]; cur = 0; continue; }
+    return null;
+  }
+  return total + cur;
+}
+
 /**
  * 这次读哪一章。
  *
@@ -73,9 +97,12 @@ export function planRead(chapters = [], state = {}) {
   if (!list.length) return { index: 0, title: '', num: null, gap: 0, wrapped: false };
 
   const titleOf = (c) => String(c?.title || '').trim();
-  const numOf = (c) => { const m = /第\s*(\d+)\s*[章节]/.exec(titleOf(c)); return m ? Number(m[1]) : null; };
+  const numOf = (c) => numOfTitle(titleOf(c));
   const read = new Set((state.readTitles || []).map((t) => String(t).trim()));
-  const lastNum = Number.isFinite(Number(state.lastNum)) && state.lastNum !== null ? Number(state.lastNum) : null;
+  // lastNum<=0 视为「不知道」（2026-12-04 真机：老代码只认阿拉伯数字，中文目录的章号
+  // 全被写成 0；0 不是「读到第 0 章」，按它走会直接跳回第 1 章重读）。
+  const n0 = Number(state.lastNum);
+  const lastNum = Number.isFinite(n0) && n0 > 0 ? n0 : null;
   const pick = (c, gap = 0, wrapped = false) => ({ index: Number(c.index), title: titleOf(c), num: numOf(c), gap, wrapped });
 
   // 一、按章号往后：跳过重复，缺章如实报出来

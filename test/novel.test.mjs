@@ -1,7 +1,7 @@
 // 读书后端：三个接口的契约、正文清洗、下一章怎么挑。不联网。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { anchorOf, bookLine, DEFAULT_BASE, cleanText, createNovel, DROP_ATTITUDE, isBored, mindLine, nextRead, noteRead, noteThought, novelLine, parseBookLookup, parseReaction, planRead, reactionEmotion, REACTIONS, recentReactions, REREAD_MIN_ATTITUDE, shouldDrop, THOUGHT_KEEP, THOUGHT_TTL, thoughtLine, updateBook } from '../src/novel.js';
+import { anchorOf, bookLine, DEFAULT_BASE, cleanText, createNovel, DROP_ATTITUDE, isBored, mindLine, nextRead, noteRead, noteThought, novelLine, numOfTitle, parseBookLookup, parseReaction, planRead, reactionEmotion, REACTIONS, recentReactions, REREAD_MIN_ATTITUDE, shouldDrop, THOUGHT_KEEP, THOUGHT_TTL, thoughtLine, updateBook } from '../src/novel.js';
 
 const jsonResponse = (body) => ({ ok: true, status: 200, json: async () => body });
 
@@ -117,6 +117,39 @@ test('没有章号的书（番外/卷名）：退回按下标走，跳过读过�
   ];
   const next = planRead(list, { index: 0, readTitles: ['序章'] });
   assert.equal(next.title, '番外 一');
+});
+
+// 2026-12-04 真机：目录是中文数字（「第三百五十八章」），老代码只认阿拉伯数字，
+// 章号全成 0/null，按章号走的去重和缺章提示从没生效过；lastNum 也被写成 0。
+test('章号：中文数字也认（三百五十八 → 358）', () => {
+  assert.equal(numOfTitle('第三百五十八章 拒绝'), 358);
+  assert.equal(numOfTitle('第 12 章 出发'), 12);
+  assert.equal(numOfTitle('第十章'), 10);
+  assert.equal(numOfTitle('第一百零八章'), 108);
+  assert.equal(numOfTitle('第一千零二章'), 1002);
+  assert.equal(numOfTitle('第两千零一章'), 2001, '千位也认，长书可以用到');
+  assert.equal(numOfTitle('番外 一'), null);
+});
+
+test('章号：lastNum=0 的历史数据不许跳回第 1 章；有真章号后按章号走并报缺口', () => {
+  const list = [
+    { index: 0, title: '第一章 开始' },
+    { index: 1, title: '第二章 出发' },
+    { index: 2, title: '第三百五十七章 未成品' },
+    { index: 3, title: '第三百五十八章 拒绝' },
+    { index: 4, title: '第三百五十九章 之后' },
+  ];
+  // 历史数据 lastNum=0：按目录下标往下走，不能当成「读到第 0 章」
+  const next = planRead(list, { index: 3, lastNum: 0, readTitles: ['第三百五十八章 拒绝'] });
+  assert.equal(next.index, 4, `实际 ${JSON.stringify(next)}`);
+
+  // 记下真章号之后：按章号往后走（重读/乱序目录跳过）
+  const byNum = planRead(list, { index: 0, lastNum: 357, readTitles: [] });
+  assert.equal(byNum.title, '第三百五十八章 拒绝');
+
+  // 跳号要如实报出来
+  const gap = planRead([{ index: 0, title: '第三百五十七章 未成品' }, { index: 1, title: '第三百六十章 走了' }], { lastNum: 357 });
+  assert.equal(gap.gap, 2);
 });
 
 test('后端没开：给一句人话，不是 TypeError', async () => {
