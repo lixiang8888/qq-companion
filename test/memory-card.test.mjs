@@ -140,6 +140,24 @@ test('注入：身份类记忆永远排在最前，哪怕是半年以前说的',
   assert.match(lines[2], /花生/, `前三行是 ${JSON.stringify(lines.slice(0, 4))}`);
 });
 
+// 2026-12-04：一轮记忆块有九十条，模型不会自己在里面找"哪条跟这句有关"，只会抓最近那条
+// （真机：把他两天前的原话当现在说）。分栏就是把"有关"和"其他"分开摆。
+test('注入分栏：和这句有关的单独一栏，其他另起一栏；不问就不分', () => {
+  let card = createCard(T0);
+  card = remember(card, '他养了一只猫叫团子', { now: T0, owner: true });   // 锚点
+  for (let i = 0; i < 6; i++) card = remember(card, `他说今天第 ${i} 件闲事，写得长一点`, { now: T0 + 1000 * (i + 1), owner: true });
+  card = remember(card, '他其实怕黑', { now: T0 + 9000, owner: true });
+
+  const text = render(card, { now: T0 + 20_000, maxChars: 2200, query: '怕黑' });
+  assert.match(text, /【和这句有关的】\n- \[[^\]]+\] 他说过：「他其实怕黑」/);
+  assert.match(text, /【其他还记得的】/);
+  assert.ok(text.indexOf('他其实怕黑') < text.indexOf('第 0 件闲事'), '相关的排在其他前面');
+
+  const plain = render(card, { now: T0 + 20_000, maxChars: 2200 });
+  assert.doesNotMatch(plain, /【和这句有关的】/);
+  assert.doesNotMatch(plain, /【其他还记得的】/, '没问就不分栏，老样子');
+});
+
 test('遗忘可逆：忘了不注入，但还在库里，找回就回来', () => {
   let card = remember(createCard(T0), '他讨厌香菜', { now: T0, owner: true });
   const id = card.records[0].id;

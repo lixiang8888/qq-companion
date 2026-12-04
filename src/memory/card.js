@@ -372,11 +372,11 @@ export function resurfaceCandidate(card, { now = 0, exclude = new Set() } = {}) 
 }
 
 /**
- * 排序：初次相遇/置顶永远在前；「关于他是谁」紧跟其后（有上限），
- * 然后是 query 命中的，最后按清晰度和重要度补。
+ * 排序分组：初次相遇/置顶永远在前；「关于他是谁」紧跟其后（有上限）；
+ * 然后是 query 命中的（单独一栏，见 selectForPrompt），最后按清晰度和重要度补。
  * 不把身份类提前的话，store 里留着也白留——最近几句 vivid 闲聊会把 2200 字挤满。
  */
-export function rankForPrompt(card, { now = 0, query = '' } = {}) {
+export function rankGroups(card, { now = 0, query = '' } = {}) {
   const live = card.records.filter((r) => r.forgottenAt === undefined); // 忘了的就是忘了：不再注入
   const anchors = live.filter((r) => r.pinned || r.first);
   const rest = live.filter((r) => !r.pinned && !r.first);
@@ -388,22 +388,34 @@ export function rankForPrompt(card, { now = 0, query = '' } = {}) {
     const i = b.importance - a.importance;
     return i || b.lastSeenAt - a.lastSeenAt;
   });
-  const head = query ? search(others, query, { now, limit: 6 }).map((h) => h.rec) : [];
+  // 和这句真有关的单独一组：以前九十条按"价值"排在一起，模型得自己找哪条跟眼前这句话有关
+  // ——它找不到，就抓最近那条（真机：把他两天前的原话当现在说）。见 selectForPrompt 的分栏。
+  const hits = query ? search(others, query, { now, limit: 6 }).map((h) => h.rec) : [];
   // 轮换位排在「命中」之后、普通按价值之前：给值得的旧事一个固定的位子。
   const resurfaced = resurfaceCandidate(card, {
     now,
-    exclude: new Set([...anchors, ...idents, ...head].map((r) => r.id)),
+    exclude: new Set([...anchors, ...idents, ...hits].map((r) => r.id)),
   });
-  return [...anchors, ...idents, ...head, ...(resurfaced ? [resurfaced] : []), ...byValue];
+  return { anchors, idents, hits, resurfaced, rest: byValue };
+}
+
+/** 扁平顺序（面板/调试和「这一轮想起什么」的记账用）。 */
+export function rankForPrompt(card, { now = 0, query = '' } = {}) {
+  const g = rankGroups(card, { now, query });
+  return [...g.anchors, ...g.idents, ...g.hits, ...(g.resurfaced ? [g.resurfaced] : []), ...g.rest];
 }
 
 /**
  * 这一轮要注入哪几条记忆。返回文本和**被选中的记录**——调用方要拿 picks 去记「想起过」。
  * 只读：不改卡片。
+ *
+ * 输出分两栏（有命中时）：先是「和这句有关的」，再是「其他还记得的」。分栏不是为了少给，
+ * 是为了让模型知道哪条跟眼前这句话有关——一张九十条的大清单，它只会抓最近那条。
  */
 export function selectForPrompt(card, { now = 0, maxChars = 2200, query = '' } = {}) {
   const seen = new Set();
-  const lines = [];
+  const lines = [];      // 只有记忆行：调用方拿它和 picks 一一对应
+  const out = [];        // 真正拼进提示词的文本行（含小标题）
   const picks = [];
   let used = 0;
   // 按日历日算，不按 24 小时算：00:10 看前天晚上的事，除以 24 小时只有 1 天多，会标成「昨天」。
@@ -413,7 +425,26 @@ export function selectForPrompt(card, { now = 0, maxChars = 2200, query = '' } =
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   };
   const today0 = midnight(now);
-  for (const r of rankForPrompt(card, { now, query })) {
+  const g = rankGroups(card, { now, query });
+  const related = new Set(g.hits.map((r) => r.id));
+  // 顺序：锚点/身份 → 命中 → 轮换 → 其余。前半截是"底子"，命中那栏单独标出来。
+  const rows = [
+    ...g.anchors, ...g.idents,
+    ...g.hits,
+    ...(g.resurfaced ? [g.resurfaced] : []),
+    ...g.rest,
+  ];
+  const hasRelated = g.hits.length > 0;
+  // 锚点/身份是"底子"，不分栏（它们本来就该一直在）；只有命中栏和其他栏各带一个小标题。
+  const baseIds = new Set([...g.anchors, ...g.idents].map((r) => r.id));
+  let section = 'base';
+  const addSection = (name, label) => {
+    if (name === section || used + label.length > maxChars) return;
+    section = name;
+    out.push(label);
+    used += label.length + 1;
+  };
+  for (const r of rows) {
     if (seen.has(r.id)) continue;
     seen.add(r.id);
     const days = Math.max(0, Math.round((today0 - midnight(r.lastSeenAt)) / DAY_MS));
@@ -440,12 +471,17 @@ export function selectForPrompt(card, { now = 0, maxChars = 2200, query = '' } =
         ? `- [${when}]${tag} 他说过：「${r.text}」`
         : `- [${when}]${tag} ${r.text}`;
     if (used + line.length > maxChars) break;
+    // 两栏（有命中才分）：先说跟这句有关的，再给其他的。锚点/身份不分栏。
+    if (hasRelated && !baseIds.has(r.id)) {
+      addSection(related.has(r.id) ? 'related' : 'other', related.has(r.id) ? '【和这句有关的】' : '【其他还记得的】');
+    }
+    out.push(line);
     lines.push(line);
     picks.push(r);
     used += line.length + 1;
   }
   const text = lines.length
-    ? `【你记得的事】\n${lines.join('\n')}\n（这些是以前的事，不是他刚说的；带钟点的都是他说话的时刻，没钟点的是我自己看到、想到的。
+    ? `【你记得的事】\n${out.join('\n')}\n（这些是以前的事，不是他刚说的；带钟点的都是他说话的时刻，没钟点的是我自己看到、想到的。
 写「他说过：」的是他的原话——可以引用（「你说过『…』」），但别照抄成自己此刻要说的话。记不清就说记不清，别编时间。）`
     : '';
   return { text, lines, picks };
