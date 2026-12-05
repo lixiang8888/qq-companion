@@ -2322,6 +2322,70 @@ test('转发记录里几十张图：数量按整份记录说，不按被截断�
   assert.match(text, /后面 18 张没看/, '剩下多少也要说清');
 });
 
+// ---- 2026-12-05：入队不等媒体预处理（下载/看图挂在消息上，轮次里再等）----
+test('媒体消息：下载/看图不挡入队——窗口先开，预处理在这一轮里等', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-mediaasync-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  // 手动调度器：自己决定窗口什么时候到点。
+  const timers = [];
+  const later = (fn, ms) => { timers.push({ fn, ms }); return timers.length - 1; };
+  const clear = (h) => { if (typeof h === 'number') timers[h] = null; };
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const sent = [];
+  const base = perceptionFetch(sent, '{"title":"猫","desc":"一张猫的照片","slots":{}}');
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('p.qpic.cn')) { await gate; return { ok: true, status: 200, arrayBuffer: async () => TINY_JPEG }; }
+    return base(url, init);
+  };
+  const ctx = visionCtx();
+  const host = createHost(ctx, {
+    dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {},
+    mergeWindowMs: 3000, mergeMaxWaitMs: 5000, later, clear, fetchImpl,
+  });
+
+  const run = host.handleEvent(imageEvent('看图', 1));
+  // 关键：图还没下完，合并窗口已经开了。以前要先等整条预处理完才 push，窗口才从头算。
+  assert.equal(timers.filter((t) => t && t.ms === 3000).length, 1, '入队立刻，安静窗口立刻开');
+  assert.equal(ctx.calls.length, 0, '还没到点，不叫她');
+
+  timers.find((t) => t && t.ms === 3000).fn(); // 窗口到点
+  await new Promise((r) => setImmediate(r));
+  assert.equal(ctx.calls.length, 0, '图还没下完，这一轮还没开始想');
+
+  release();
+  await run;
+  const last = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1);
+  const text = last.content.map((c) => c.text || '').join('');
+  assert.match(text, /一张猫的照片/, '轮次里等到图了，描述照样进上下文');
+});
+
+test('两条一起到、第一条是慢图：还是按到达顺序，后来的话不插队', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-mediaorder-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const sent = [];
+  const base = perceptionFetch(sent, '{"title":"猫","desc":"一张猫的照片","slots":{}}');
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('p.qpic.cn')) { await gate; return { ok: true, status: 200, arrayBuffer: async () => TINY_JPEG }; }
+    return base(url, init);
+  };
+  const ctx = visionCtx();
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  const first = host.handleEvent(imageEvent('看图', 1)); // 慢：图卡在下图
+  const second = host.handleEvent(say('我先说句话'));    // 快：纯文本
+  release();
+  await Promise.all([first, second]);
+
+  assert.equal(ctx.calls.length, 2, '两条消息两轮');
+  const t0 = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1).content.map((c) => c.text || '').join('');
+  const t1 = ctx.calls[1].messages.filter((m) => m.role === 'user').at(-1).content.map((c) => c.text || '').join('');
+  assert.match(t0, /一张猫的照片/, '先到的那条先处理（以前慢图补完才入队，会被后一句插队）');
+  assert.match(t1, /我先说句话/);
+});
+
 
 test('聊到一半他没了：几分钟后她会追问一句，追完就等（不会一直聊下去）', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-active-'));

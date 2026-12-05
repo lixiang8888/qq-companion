@@ -45,6 +45,7 @@ test('三条连发：只触发一次，三条都在，顺序不变', async () =>
   s.fire();
   assert.equal(got.length, 1);
   assert.deepEqual(got[0].texts, ['在吗', '睡了吗', '我跟你说个事']);
+  assert.deepEqual(got[0].msgs.map((m) => m.text), ['在吗', '睡了吗', '我跟你说个事'], '整条消息也带过去：媒体要按消息等预处理');
   assert.equal(box.pending, 0);
 });
 

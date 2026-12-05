@@ -312,8 +312,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   const PERCEPTION_PROMPT = '用中文只回一个 JSON，不要解释、不要代码围栏：'
     + '{"title":"不超过 30 字的一句话标题","desc":"一两句话描述画面里有什么、有没有文字","slots":{"who":[],"what":[],"where":[],"action":[],"look":[]}}。'
     + 'slots 每类最多 4 个短词：who 是谁、what 是什么东西、where 在哪、action 在做什么、look 长相风格颜色。看不出来就留空数组。';
-  // 图在 withImages 里拿到，但心情/权重要到 appraise 之后才有——中间用这个队列交接。
-  const pendingPerceptions = [];
+  // 图在 withImages 里拿到，但心情/权重要到 appraise 之后才有——这段交接跟着消息走（msg.perceptions）。
   // 「你刚说」只能指刚才：隔了一夜的上一句，说「刚」就是骗人。
   const ASK_WINDOW_MS = 10 * 60e3;
 
@@ -414,7 +413,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     }
     memoryStore.save(card);
     // 图是这一轮拿到的字节、心情和权重也是这一轮算出来的，在这里合流最省事。
-    await drainPerceptions({ mood, heat: h, memoryId: card.records.at(-1)?.id ?? null });
+    // 队列按消息携带（msg.perceptions）：并发看图时全局队列会让这一轮捡到下一轮的图。
+    await drainPerceptions({ mood, heat: h, memoryId: card.records.at(-1)?.id ?? null, items: msg.perceptions || [] });
     return [block, semanticBlock, scene].filter(Boolean).join('\n');
   }
 
@@ -422,10 +422,10 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
 
   /**
    * 把这一轮看到的图存下来。一张失败只跳过那一张——存图失败不能让她这一轮哑掉。
+   * items 跟着消息走（不是全局队列）：媒体预处理和这一轮说话是并行的，全局队列会串批。
    */
-  async function drainPerceptions({ mood = null, heat = null, memoryId = null } = {}) {
-    if (!pendingPerceptions.length) return 0;
-    const items = pendingPerceptions.splice(0);
+  async function drainPerceptions({ mood = null, heat = null, memoryId = null, items = [] } = {}) {
+    if (!items.length) return 0;
     const t = now();
     let idx = perceptionStore.load();
     let saved = 0;
@@ -2909,6 +2909,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const seen = [];
     // 这一轮真发给她看的原图。她当场看见的是画面本身，之后回想起的仍是那段文字描述。
     const shown = [];
+    // 看到的图先挂在这条消息上；心情/权重/记忆 id 到这一轮开始才算得出来（见 drainPerceptions）。
+    const pending = [];
     let forwardSeen = 0;
     for (const seg of segs.slice(0, 2)) {
       let bytes;
@@ -2938,7 +2940,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         const r = await describeImage({ dataUrls: anim.frames, prompt: `${ANIMATION_PROMPT}\n${PERCEPTION_PROMPT}`, key, fetchImpl, timeoutMs: 60000, maxTokens: 4000 });
         const pic = parsePerception(r.ok ? r.text : '');
         seen.push({ ...r, text: r.ok ? pic.desc : '', forward, picIndex: forwardSeen, frames: anim.frames.length, pages: anim.pages, bytes: bytes.length, mime });
-        if (r.ok) pendingPerceptions.push({ ...pic, forward, bytes, mime, frames: Number(anim.pages) || anim.frames.length, at: now() });
+        if (r.ok) pending.push({ ...pic, forward, bytes, mime, frames: Number(anim.pages) || anim.frames.length, at: now() });
         // 一张动图可以给两帧看动作；但他连发两张图时每张只占一个名额，别让第二帧挤掉后面那张。
         shown.push(...anim.frames.slice(0, framesPerImage(segs.length, anim.frames.length, MAX_TURN_IMAGES)));
       } else {
@@ -2955,7 +2957,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         const pic = parsePerception(r.ok ? r.text : '');
         seen.push({ ...r, text: r.ok ? pic.desc : '', bytes: out.length, mime: sniffMime(out) || mime, forward, picIndex: forwardSeen });
         // 存的是原图字节，不是缩小后那份——要留高清就留原的。
-        if (r.ok) pendingPerceptions.push({ ...pic, forward, bytes, mime, frames: 1, at: now() });
+        if (r.ok) pending.push({ ...pic, forward, bytes, mime, frames: 1, at: now() });
       }
     }
     if (!seen.some((d) => d.ok)) log.warn?.(`看图没看成：${seen.map((d) => d.reason).join('；')}`);
@@ -2975,6 +2977,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       text: withImageText(msg.text, seen, names, { shown: shown.length }) + more,
       images: shown,
       looked: seen,
+      perceptions: pending,
     };
   }
 
@@ -3181,14 +3184,21 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     }
     // 这一轮的序号钉在消息上：续讲时用它判断「他说过新的话了没有」。
     msg.inboundSeq = inboundSeq;
-    // 只有带图、带视频、带转发或带引用时才先异步补信息；纯文本必须同步入队，
-    // 否则连发合并的窗口会晚一个微任务才开（测试钉着这条）。
+    // 带图、带视频、带转发或带引用：下载和看图挂在这条消息上（msg.ready），由这一轮自己等。
+    // 以前是先 await 完才 push：转发几十张图要十几秒才开始算合并窗口，而且两条消息谁先补完
+    // 谁先入队——慢的那条会把顺序弄反。现在入队立刻发生，顺序按到达算。
     const needsWork = imageSegmentsOf(msg.segments).length > 0
       || videoSegmentsOf(msg.segments).length > 0
       || Boolean(forwardIdOf(msg.segments))
       || Boolean(replyIdOf(msg.segments));
-    if (!needsWork) return mailbox.push(msg);
-    return mailbox.push(await withQuote(await withImages(await withVideos(await withForward(msg)))));
+    if (needsWork) {
+      // 自己兜住异常：这个 promise 可能要等到这一轮才被 await，中间抛出来就是未处理的拒绝。
+      msg.ready = (async () => {
+        try { return await withQuote(await withImages(await withVideos(await withForward(msg)))); }
+        catch (e) { log.warn?.(`媒体预处理没做成：${e.message}`); return msg; }
+      })();
+    }
+    return mailbox.push(msg);
   }
 
   /** 一轮：可能来自一条消息，也可能是刚才连发的几条。 */
@@ -3198,7 +3208,20 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 上一轮要是中途抛了（模型/网关失败），贴回去的图还留在数组里：不清掉，
     // 这一轮会把她上一轮想重看的那张图再塞一遍，她就又聊回旧图了。
     pendingImages.length = 0;
-    const msg = { ...batch.last, text: mergeTexts(batch.texts), parts: batch.texts };
+    // 媒体消息的下载/看图是入队之后才算的：在批次里等齐。ready 抛了就当没补到、退回原话——
+    // 一张图下不来不能让这一轮整个哑掉。
+    const rawMsgs = Array.isArray(batch.msgs) && batch.msgs.length ? batch.msgs : [batch.last];
+    const readyMsgs = (await Promise.all(rawMsgs.map((m) => (m?.ready ? m.ready.catch(() => m) : m))))
+      .filter(Boolean);
+    const texts = readyMsgs.length ? readyMsgs.map((m) => String(m.text ?? '')) : batch.texts;
+    const msg = {
+      ...(readyMsgs.at(-1) || batch.last),
+      text: mergeTexts(texts),
+      parts: texts,
+      // 这一轮看到的图跟着消息走：全局队列会让这一轮捡到下一轮的图（下载本来就可能比说话慢）。
+      perceptions: readyMsgs.flatMap((m) => m.perceptions || []),
+      images: readyMsgs.flatMap((m) => m.images || []),
+    };
     // 他出声了：说「晚点再想」的那个计划作废。
     pokeStore.save(noteSaidByUser(pokeStore.load()));
     // 她刚说要去睡/去忙，他一条消息把她弄醒了：状态先改，这一轮的上下文里就有「你刚被吵醒」。
@@ -3211,7 +3234,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 他在回忆就先去翻旧账（不是回忆就清空，免得把上一轮的原话带进这一轮）。
     recallLines = await recallFor(msg.text);
     // 这一轮的问题：最后一条是她在答的，前面的挂到下一轮。
-    const asked = extractQuestions(batch.texts.join(''));
+    const asked = extractQuestions(texts.join(''));
     const r = await companion.handleMessage(msg);
     if (r.ignored) { recallLines = ''; hungLine = ''; return r; }
     // 他明确要一段长的：「讲讲这个」不该被「默认一句 1~10 字」拆到只剩两句。

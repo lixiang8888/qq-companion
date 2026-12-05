@@ -26,7 +26,7 @@ export function mergeTexts(texts, max = MAX_MERGED_CHARS) {
  * @param {number} [o.maxWaitMs] 从第一句算的封顶；0 = 不封顶
  * @param {(fn: Function, ms: number) => any} [o.later] 注入的调度器
  * @param {(h: any) => void} [o.clear]
- * @param {(batch: {chatId: string, userId: string, texts: string[], last: object}) => any} [o.onFlush]
+ * @param {(batch: {chatId: string, userId: string, texts: string[], msgs: object[], last: object}) => any} [o.onFlush]
  */
 export function createMailbox({ windowMs = DEFAULT_WINDOW_MS, maxWaitMs = DEFAULT_MAX_WAIT_MS, later = (fn, ms) => setTimeout(fn, ms), clear = (h) => clearTimeout(h), onFlush = () => {} } = {}) {
   let timer = null;      // 安静窗口
@@ -52,7 +52,7 @@ export function createMailbox({ windowMs = DEFAULT_WINDOW_MS, maxWaitMs = DEFAUL
     const b = batch;
     batch = null;
     if (!b) return undefined;
-    const result = onFlush({ chatId: b.chatId, userId: b.userId, texts: b.texts.slice(), last: b.last });
+    const result = onFlush({ chatId: b.chatId, userId: b.userId, texts: b.texts.slice(), msgs: b.msgs.slice(), last: b.last });
     for (const resolve of b.waiters) resolve(result);
     return result;
   }
@@ -61,8 +61,9 @@ export function createMailbox({ windowMs = DEFAULT_WINDOW_MS, maxWaitMs = DEFAUL
     // 换了聊天对象：旧的那批先发出去，不能把两段对话混成一轮。
     if (batch && batch.chatId !== msg.chatId) flush();
     const first = !batch;
-    if (first) batch = { chatId: msg.chatId, userId: msg.userId, texts: [], waiters: [], last: msg };
+    if (first) batch = { chatId: msg.chatId, userId: msg.userId, texts: [], msgs: [], waiters: [], last: msg };
     batch.texts.push(String(msg.text ?? ''));
+    batch.msgs.push(msg);
     batch.last = msg;
     const done = new Promise((resolve) => batch.waiters.push(resolve));
     if (windowMs <= 0) {
