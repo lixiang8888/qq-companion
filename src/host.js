@@ -32,7 +32,7 @@ import { RECHECK_PROMPT, REOPEN_SCORE, canRecheck, candidates, noteRecheck, pars
 import { advance, applyPlan, clockOf, createLife, HOME, homeLine, LIFE_PROMPT, lifeLine, offLine, parsePlan } from './life.js';
 import { baselineOf, composePrompt, diff as diaryDiff, dueDay, hasDiary, readDiaries, snapshot as diarySnapshot, writeDiary } from './diary.js';
 import { addUsage, createBudget, fetchBalance, LOW_BALANCE_CNY, moneyBlock, usageOf } from './budget.js';
-import { createMailbox, DEFAULT_WINDOW_MS, mergeTexts } from './mailbox.js';
+import { createMailbox, DEFAULT_MAX_WAIT_MS, DEFAULT_WINDOW_MS, mergeTexts } from './mailbox.js';
 import { applyInsights, composePrompt as insightsPrompt, createInsights, dueInsights, insightsLastAt, parseInsights, renderInsights, INSIGHT_TTL } from './insights.js';
 import { applySettle, applyThought, createImpulses, dueSettle, dueThought, IMPULSE_DEFAULTS, noteTry, parseSettle, parseThought, renderImpulses, repeatThought, settlePrompt, thoughtPrompt, topicOf } from './impulse.js';
 import {
@@ -230,7 +230,7 @@ export function apply(ctx, config = {}) {
   }
 }
 
-export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, log = console, autoStart = true, fetchImpl = globalThis.fetch, spawnImpl = spawn, mergeWindowMs = DEFAULT_WINDOW_MS, later = (fn, ms) => setTimeout(fn, ms), clear = (h) => clearTimeout(h), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), screenReader = readScreen, maxPerceptionRecords = MAX_RECORDS, browserFactory = createBrowser, gameCatalog = null, drivers = DRIVERS, assetsDir = join(HERE, '..', 'assets', 'games'), biliRunner = runBilibiliSession } = {}) {
+export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, log = console, autoStart = true, fetchImpl = globalThis.fetch, spawnImpl = spawn, mergeWindowMs = DEFAULT_WINDOW_MS, mergeMaxWaitMs = DEFAULT_MAX_WAIT_MS, later = (fn, ms) => setTimeout(fn, ms), clear = (h) => clearTimeout(h), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), screenReader = readScreen, maxPerceptionRecords = MAX_RECORDS, browserFactory = createBrowser, gameCatalog = null, drivers = DRIVERS, assetsDir = join(HERE, '..', 'assets', 'games'), biliRunner = runBilibiliSession } = {}) {
   if (!ctx || typeof ctx !== 'object') throw new Error('缺少 DSH 上下文（apply(ctx) 没拿到 ctx）');
   mkdirSync(dataDir, { recursive: true });
   const configFile = join(dataDir, 'config.json');
@@ -2787,9 +2787,11 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   // 不锁消息——他的消息不能等在书后面。
   const novelLock = createLock();
 
-  // 连发合并：攒够一个安静窗口再开一轮。窗口 0 表示不合并（每条立刻一轮，测试用）。
+  // 连发合并：安静窗口（从最后一条算）+ 总封顶（从第一句算，最多等 5 秒）。
+  // 窗口 0 表示不合并（每条立刻一轮，测试用）。
   const mailbox = createMailbox({
     windowMs: mergeWindowMs,
+    maxWaitMs: mergeMaxWaitMs,
     later,
     clear,
     onFlush: (batch) => enqueue(() => processBatch(batch)),
