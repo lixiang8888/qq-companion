@@ -91,6 +91,15 @@ const SERIAL_NOTE = `【想接着说就自己说】
 每一段最后都写 [续]（单独一个标记，别解释它、别写进句子），直到你讲完——最后一段不写。
 [续] 不是给他看的字，是他的系统会接着让你说；别为了多用一次硬写，也别拿它刷屏。`;
 
+// 她能做的动作（工具面）。放在这里而不是人格卡里：人格卡是用户写的，[忆:] 这种能力是后加的，
+// 真机上那张卡就没跟上（只有 [表情:]/[查:]）——能力靠用户改卡才生效，等于没上线。
+const ACTIONS_NOTE = `【你能做的动作】方括号是动作，不是给他的话：别念出来、别解释，一轮最多各用一次。
+想发表情：[表情:名字]（名字见上下文「你手上的表情」）。
+想上网查：[查:关键词]（一轮最多两条）。
+想翻自己读过的书：[书:目录] / [书:第12章] / [书:找 关键词]。
+想翻自己的记忆和聊天原话：[忆:关键词]（他说过什么、你记得的事，想不起来时用；不是上网查）。
+查不到就直说查不到，别编。`;
+
 // 现实边界：她知道自己活在网上，也知道他的动作只是聊天框里的字。
 // 以前没有这一条：她能说出「我是 DeepSeek」，却会承诺「回来我给你摊手抓饼」，
 // 到了那天就现编一个揉面的现场，后来他问「你房间什么样」又现编一间。
@@ -161,7 +170,7 @@ export function createLocalSession({
   // 她说了 `[查:…]` 之后要重答一次，重答时还是同一轮，图还得在眼前。
   let lastImages = [];
 
-  const systemOf = (context = '') => [typeof system === 'function' ? system() : system, SYSTEM_SUFFIX, MEMORY_PROTOCOL, TIME_NOTE, BOUNDARY_NOTE, REALITY_NOTE, SERIAL_NOTE, summary ? `【更早的对话摘要】${summary}` : '', droppedNote ? `【更早的对话】${droppedNote}` : '', context]
+  const systemOf = (context = '') => [typeof system === 'function' ? system() : system, SYSTEM_SUFFIX, MEMORY_PROTOCOL, TIME_NOTE, BOUNDARY_NOTE, REALITY_NOTE, SERIAL_NOTE, ACTIONS_NOTE, summary ? `【更早的对话摘要】${summary}` : '', droppedNote ? `【更早的对话】${droppedNote}` : '', context]
     .filter(Boolean).join('\n\n');
 
   async function compact() {

@@ -1484,6 +1484,77 @@ test('一条回复里写两个 [查]：两个都查，不只查第一个', async
   assert.doesNotMatch(sent.join(''), /\[查/, '指令不能发出去');
 });
 
+// ---- 2026-12-05：她能自己翻记忆（[忆:]），接着讲时写 [查:]/[书:]/[忆:] 也真的执行 ----
+test('[忆:] 翻记忆：记忆卡里的旧事和聊天原话都翻出来，再重答一次', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-memlook-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  const clock = new Date(2026, 0, 5, 9, 0, 0).getTime();
+  // 三天前的记忆 + 两天前的原话：这一轮的记忆块未必带得出来，得靠她自己去翻。
+  writeFileSync(join(dataDir, 'memory.json'), JSON.stringify(remember(
+    createCard(clock - 3 * 86400e3), '他养了一只猫叫团子', { now: clock - 3 * 86400e3, owner: true },
+  )));
+  appendTranscript(dataDir, { at: clock - 2 * 86400e3, role: 'user', text: '团子昨天把我的耳机线咬了' });
+  const sent = [];
+  const ctx = fakeCtx({ replies: ['我想想[忆:团子]', '哦对，团子咬过你耳机线'] });
+  const host = createHost(ctx, {
+    dataDir, now: () => clock, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0,
+    fetchImpl: async (url, init) => gwOk(sent, init?.body),
+  });
+  await host.handleEvent({ post_type: 'message', message_type: 'private', user_id: 42, raw_message: '你还记得团子吗', time: Math.floor(clock / 1000) });
+
+  assert.equal(ctx.calls.length, 2, '[忆:] 要带材料重答一次');
+  const sys = systemOf(ctx.calls[1]);
+  assert.match(sys, /你翻了记忆/, '记忆卡里记得的事要翻出来');
+  assert.match(sys, /团子/, '翻出来的得是和她问的有关的事');
+  assert.match(sys, /团子咬过你耳机线|团子昨天把我的耳机线咬了/, '聊天原话也要翻出来');
+  assert.match(sent.join(''), /哦对，团子咬过你耳机线/, '发出去的是看到材料后的第二版');
+  assert.doesNotMatch(sent.join(''), /\[忆/, '指令不能发出去');
+});
+
+test('[忆:] 翻不到就说翻不到，不让她瞎编', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-memlook0-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  const clock = new Date(2026, 0, 5, 9, 0, 0).getTime();
+  const sent = [];
+  const ctx = fakeCtx({ replies: ['我翻翻[忆:潜水艇]', '想不起来了'] });
+  const host = createHost(ctx, {
+    dataDir, now: () => clock, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0,
+    fetchImpl: async (url, init) => gwOk(sent, init?.body),
+  });
+  await host.handleEvent({ post_type: 'message', message_type: 'private', user_id: 42, raw_message: '你还记得潜水艇那事吗', time: Math.floor(clock / 1000) });
+
+  assert.equal(ctx.calls.length, 2);
+  assert.match(systemOf(ctx.calls[1]), /没找到/, '翻不到要明说，别给她留编的空间');
+  assert.doesNotMatch(systemOf(ctx.calls[1]), /你翻了记忆/, '没翻到就别假装翻到');
+});
+
+test('她接着讲时写 [查:]：查完带材料重答这一段，不再剥掉就丢', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-contrefine-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
+    ownerQQ: '42', search: { enabled: true, key: 'k', maxPerDay: 5 },
+  }));
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('tavily.com')) {
+      return { ok: true, status: 200, json: async () => ({ answer: '杭州明天小雨', results: [{ title: '天气', url: 'https://weather.example.com/hz', content: '杭州明天小雨转阴' }] }) };
+    }
+    return gwOk(sent, init?.body);
+  };
+  const clock = new Date(2026, 0, 5, 9, 0, 0).getTime();
+  const ctx = fakeCtx({ replies: ['第一段[续]', '等一下我查查[查:杭州天气]', '查到了，杭州明天小雨'] });
+  const host = createHost(ctx, {
+    dataDir, now: () => clock, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl,
+  });
+  await host.handleEvent({ post_type: 'message', message_type: 'private', user_id: 42, raw_message: '给我讲个长点的故事', time: Math.floor(clock / 1000) });
+
+  assert.equal(ctx.calls.length, 3, '续讲一轮 + 查完重答一轮');
+  assert.match(systemOf(ctx.calls[2]), /你刚查到的/, '重答时材料要进上下文');
+  assert.match(sent.join(''), /杭州明天小雨/, '发出去的是查完后的版本');
+  assert.doesNotMatch(sent.join(''), /\[查/, '指令不能发出去');
+  const hist = host.session.snapshot().history.map((m) => m.text);
+  assert.ok(!hist.some((t) => /\[查/.test(t)), '带指令的草稿不能留在历史里');
+});
+
 test('三个 [查] 只查前两条：一次把一天的额度烧光不值得', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-search3-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({

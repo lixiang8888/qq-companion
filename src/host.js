@@ -132,7 +132,8 @@ const DEFAULT_PERSONA = `# 角色卡：DeepSeek 小鲸鱼 —— 私聊版
 - 上下文里会写他这会儿在电脑上干什么。知道就好：除非跟当前话题有关，别主动点评他在干嘛，更别追问。
   但他**直接问**「你现在能看到我电脑上在做什么吗」时不算主动：上下文里要是有那条「他现在在哪个应用」，就照实说你看到的是哪个应用（有窗口标题也可以说）；只有那条真不在，才说看不到。
 - 想发表情就写 [表情:名字]（名字见上下文「你手上的表情」）；想上网查就写 [查:关键词]；
-  想翻回自己看的书里去看看，就写 [书:目录] 或 [书:第12章]；想在自己读过的内容里找人和事，就写 [书:找 关键词]。
+  想翻回自己看的书里去看看，就写 [书:目录] 或 [书:第12章]；想在自己读过的内容里找人和事，就写 [书:找 关键词]；
+  想翻自己的记忆和聊天原话，就写 [忆:关键词]。
   这是你的动作，不是给他的话——别念出来，别解释，也别每句都用。
 
 ## 你的梗（偶尔用，不硬玩）
@@ -701,8 +702,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 第二个参数（mood/heat）必须传下去：漏了它，情绪重量和「记下它时的心情」就一起丢了。
     memoryBlock: (msg, opts) => memoryBlock(msg, opts),
     extraContext: (msg) => contextBlock(msg),
-    // 两个动作共用一次重答：查外面的东西（[查:]）和翻自己的书（[书:]）。
-    refine: async (reply) => [await searchFor(reply), await lookBook(reply)].filter(Boolean).join('\n'),
+    // 三个动作共用一次重答：查外面（[查:]）、翻自己的书（[书:]）、翻记忆和原话（[忆:]）。
+    refine: async (reply) => [await searchFor(reply), await lookBook(reply), await recallMemory(reply)]
+      .filter(Boolean).join('\n'),
     extraImages: () => pendingImages,
   });
 
@@ -739,6 +741,50 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       }
     }
     return lines.join('\n');
+  }
+
+  /**
+   * 她说 `[忆:关键词]`：翻自己的记忆卡和聊天原话。
+   * 和 [查:]（外面）、[书:]（书里）分开：三个来源不同，别混成一句「查不到」。
+   * 返回空串表示这一轮没有 [忆:]；有标记就一定给一句结果（哪怕「没找到」），好让她照着说真话。
+   */
+  async function recallMemory(reply) {
+    const { memories } = parseActions(reply);
+    if (!memories.length) return '';
+    const q = memories[0]; // 一轮只翻一条：检索是补材料，不是让她翻箱倒柜
+    const t = now();
+    // 一分钟内的东西还在她眼前（这一轮的话、刚写的记忆），不算「翻到的旧事」。
+    const cut = t - 60e3;
+    const out = [];
+    // 记忆卡里她记得的事：可能已经被 3600 字预算挤出上下文。
+    try {
+      const card = maintain(memoryStore.load(), t);
+      const live = card.records.filter((r) => r.forgottenAt === undefined && Number(r.lastSeenAt) < cut);
+      const hits = memorySearch(live, q, { now: t, limit: 3 });
+      if (hits.length) {
+        const lines = hits.map(({ rec }) => {
+          const when = rec.lastSeenAt ? `${stampOf(rec.lastSeenAt, t)} ` : '';
+          const text = String(rec.text).slice(0, 80);
+          return rec.source === 'said' ? `- ${when}他说过：「${text}」` : `- ${when}${text}`;
+        });
+        out.push(`【你翻了记忆】（和「${q}」有关的，不是他这一轮刚说的）\n${lines.join('\n')}`);
+      }
+    } catch (e) {
+      log.warn?.(`翻记忆卡没翻成：${e.message}`);
+    }
+    // 聊天原话：归档里有、上下文里可能已经被压掉的
+    if (config.transcript?.enabled !== false) {
+      try {
+        const rows = readTranscript(dataDir, { now: t }).filter((r) => Number(r.at) < cut);
+        const hits = searchTranscript(rows, q, { limit: 3 });
+        const line = recallLine(hits, { now: t });
+        if (line) out.push(line);
+      } catch (e) {
+        log.warn?.(`翻聊天原话没翻成：${e.message}`);
+      }
+    }
+    if (!out.length) return `（你在记忆和聊天记录里翻了「${q}」，没找到。记不清就说记不清，别编。）`;
+    return out.join('\n');
   }
 
   /**
@@ -3300,7 +3346,21 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       try { raw = await session.continue(continueNote(failures)); }
       catch (e) { log.warn?.(`她接着讲没讲成：${e.message}`); break; }
       if (interrupted()) break;
-      const next = parseActions(raw);
+      let next = parseActions(raw);
+      // 接着讲时写的 [查:]/[书:]/[忆:] 以前被剥掉就丢了：和第一轮一样，查完带材料重答这一段，
+      // 发出去的是重答的那版。只重答一次——接着讲本来就是配角，不能在这里连查三轮。
+      if (next.searches.length || next.books.length || next.memories.length) {
+        const material = [await searchFor(raw), await lookBook(raw), await recallMemory(raw)]
+          .filter(Boolean).join('\n');
+        if (material) {
+          try {
+            const again = await session.retry(`${continueNote(failures)}\n${material}`);
+            if (interrupted()) break;
+            const revised = parseActions(again);
+            if (revised.text || revised.stickers.length) next = revised;
+          } catch (e) { log.warn?.(`接着讲时查完重答没成：${e.message}`); }
+        }
+      }
       if (!next.text && !next.stickers.length) break;
       if (next.text) appendTranscript(dataDir, { at: now(), role: 'assistant', text: next.text });
       for (const part of splitReply(next.text)) {

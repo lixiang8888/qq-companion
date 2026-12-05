@@ -44,8 +44,17 @@ test('书：翻自己的书，和查/表情互不打架', () => {
   assert.deepEqual([mixed.stickers, mixed.searches, mixed.books], [['无语'], ['天气'], ['目录']]);
 });
 
+test('忆：翻自己的记忆和原话，和查/书互不打架', () => {
+  const a = parseActions('我想想[忆:团子]');
+  assert.deepEqual(a.memories, ['团子']);
+  assert.equal(a.text, '我想想');
+  assert.deepEqual(parseActions('[忆：上次说的猫]').memories, ['上次说的猫'], '全角冒号也认');
+  const mixed = parseActions('[查:天气][书:目录][忆:团子]');
+  assert.deepEqual([mixed.searches, mixed.books, mixed.memories], [['天气'], ['目录'], ['团子']]);
+});
+
 test('没有指令的普通句子原样返回', () => {
-  assert.deepEqual(parseActions('今天好累啊'), { text: '今天好累啊', stickers: [], searches: [], books: [] });
+  assert.deepEqual(parseActions('今天好累啊'), { text: '今天好累啊', stickers: [], searches: [], books: [], memories: [] });
 });
 
 test('不回：她主动选择这一轮不理，标记剔掉、文本为空', () => {
@@ -75,5 +84,5 @@ test('续：这一段没讲完，标记剔掉、留一个 cont', () => {
 
 test('没标记时返回形状不变（不凭空多出 silent/deferMinutes 键）', () => {
   const a = parseActions('今天好累');
-  assert.deepEqual(Object.keys(a).sort(), ['books', 'searches', 'stickers', 'text']);
+  assert.deepEqual(Object.keys(a).sort(), ['books', 'memories', 'searches', 'stickers', 'text']);
 });
