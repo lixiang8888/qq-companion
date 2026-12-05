@@ -2614,6 +2614,49 @@ test('吞话：某一句发失败要重试，且不能把后面几句一起吞�
   assert.deepEqual(attempts, ['一', '二', '二', '三'], '二重试一次；三没有被前面那次失败吞掉');
 });
 
+// 发出去的话她历史里有、他那边没有：不告诉她，她会当成自己已经说过了（2026-12-05）。
+const refuse = () => ({ ok: false, status: 500, json: async () => ({}) });
+
+test('交付记账：真没发到他那儿的那条，下一轮告诉她第几条，过期就收掉', async () => {
+  const { ctx, say } = talkSetup({
+    replies: ['一\n二\n三', '好', '嗯'],
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init?.body || '{}');
+      const text = (body.message || []).map((seg) => seg?.data?.text ?? '').join('');
+      if (text === '二') return refuse(); // 重试两次都失败
+      return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) };
+    },
+  });
+  await say('在吗');
+  const at = ctx.calls.length;
+  await say('刚才说到哪了');
+  const sys = systemOf(ctx.calls[at]);
+  assert.match(sys, /第 2 条/, '要说出是第几条——只说「有没发出去的」，她不知道是哪句');
+  assert.match(sys, /没发出去/);
+  assert.match(sys, /别当成他读过了/, '她最容易犯的错：把自己说过的话当成他看见过的话');
+  // 这一轮全都发出去了：提醒不能一直挂在上下文里，变成新的错觉。
+  const at2 = ctx.calls.length;
+  await say('嗯');
+  assert.doesNotMatch(systemOf(ctx.calls[at2]), /第 \d+ 条没发出去/);
+});
+
+test('交付记账：续讲轮也带着「哪条没发出去」，接着讲不能当他已经看见', async () => {
+  const { ctx, say } = talkSetup({
+    replies: ['一\n二[续]', '三', '嗯'],
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init?.body || '{}');
+      const text = (body.message || []).map((seg) => seg?.data?.text ?? '').join('');
+      if (text === '二') return refuse();
+      return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) };
+    },
+  });
+  await say('在吗');
+  // 第二次调用是「接着讲」：旧提示说「上一条已经发出去了」，可二其实没到——得说实话。
+  const cont = systemOf(ctx.calls[1]);
+  assert.match(cont, /第 2 条/);
+  assert.match(cont, /没看到/);
+});
+
 test('表情：发出去过没有要留一笔——「没想发」和「想发没这张」是两件事', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-sticker-'));
   writeFileSync(join(dataDir, 'stickers.json'), JSON.stringify({

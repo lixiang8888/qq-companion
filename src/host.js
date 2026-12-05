@@ -302,6 +302,11 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   // 她说「还有一段」（[续]）时，下一轮只给她这一句：直接接着说，别重来也别问他。
   const CONTINUE_NOTE = '【接着讲】上一条已经发出去了，接着往下说：别从头、别重复上面说过的，'
     + '别问他、别说「我继续」这种话。这段讲完就停；要是后面还有，末尾再写 [续]。';
+  // 有没发出去的得把话说全：不然「上一条已经发出去了」就是假的，她会接着往下讲更远。
+  const continueNote = (failures) => (failures.length
+    ? `【接着讲】刚才有一部分没发出去（第 ${failures.join('、')} 条），他没看到。接着往下说：`
+      + '别从头、别重复上面说过的，也别当他已经看见那几条。这段讲完就停；后面还有就末尾再写 [续]。'
+    : CONTINUE_NOTE);
   // 一次调用拿三样：标题、完整描述、结构化语义槽。描述不能少——这一轮的正文靠它。
   const PERCEPTION_PROMPT = '用中文只回一个 JSON，不要解释、不要代码围栏：'
     + '{"title":"不超过 30 字的一句话标题","desc":"一两句话描述画面里有什么、有没有文字","slots":{"who":[],"what":[],"where":[],"action":[],"look":[]}}。'
@@ -628,6 +633,10 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   let recallLines = '';
   // 这一轮「他隔了很久才回」。真事，只活这一轮——太久没回她就不提了（那句已经收掉）。
   let hungLine = '';
+  // 上一轮真正没发到他手机上的第几条：她的历史里有这句话、他那边没有。下一轮告诉她，
+  // 不然她会以为「我已经说过了」——翻历史还看得见自己说过，更容易当真。
+  let deliveryNote = '';
+  let deliveryAt = 0;
 
   /** 他在回忆（记得/上次/之前/说过…）时，去归档里翻几句原话出来。 */
   async function recallFor(text) {
@@ -982,6 +991,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       blk('weather', weatherTextLine, Number(w?.at) || t, 12 * HOUR),
       blk('facts', factLine(latestFact(factsStore.load(), t)), t),
       blk('recall', recallLines, t),
+      // 上一轮有没发到他那儿的：她历史里有，他没见过。过半小时就不用提了。
+      blk('delivery', deliveryNote, deliveryAt || t, 30 * MINUTE),
       // 他隔了很久才回：真事实，只活这一轮。她可以提，也可以不提——但不能像没等过。
       blk('hung', hungLine, t, 30 * MINUTE),
       // 她看到过的图：单独一块，不占记忆卡的预算。at 用此刻——这一块是"刚想起来"，
@@ -3179,6 +3190,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       pokeStore.save(noteSaidByUser(pokeStore.load()));
       pendingQuestions = leftoverQuestions(asked);
       recallLines = ''; hungLine = ''; pendingImages.length = 0;
+      // 这一轮没发东西：上一轮的送达提醒在 handleMessage 里已经用过了，别下一轮再说一遍。
+      deliveryNote = '';
       return { ...r, sent: 0, plan, silent: true, merged: batch.texts.length };
     }
 
@@ -3204,15 +3217,22 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const parts = splitReply(act.text);
     if (!parts.length && !act.stickers.length) log.warn?.('模型返回了空内容，这一轮她没有说话');
     let sent = 0;
-    for (const part of parts) {
-      try { await sleep(plan.delayMs); await sendText(onebot, msg, part); sent += 1; }
+    // 这一轮说给他的第几条（主句和续讲连在一起数）：发失败要记住是第几条，
+    // 下一轮直接说「第 2 条没发出去」——只说「刚才有没发出去的」，她不知道是哪句。
+    const failures = [];
+    let saidCount = 0;
+    const deliverPart = async (part) => {
+      saidCount += 1;
+      const idx = saidCount;
+      try { await sleep(plan.delayMs); await sendText(onebot, msg, part); sent += 1; return; }
       catch (e) {
         // 发失败不能吞掉这一句，更不能吞掉后面几句：宁可重试一次、慢两秒。
         log.warn?.(`发言失败：${e.message}，重试一次`);
         try { await sleep(plan.delayMs * 2); await sendText(onebot, msg, part); sent += 1; }
-        catch (e2) { log.warn?.(`这一句没发出去：${e2.message}`); }
+        catch (e2) { log.warn?.(`这一句没发出去：${e2.message}`); failures.push(idx); }
       }
-    }
+    };
+    for (const part of parts) await deliverPart(part);
     // 说出口的话要付体力（她不是永动机）：一轮只扣一次，按总字数算；没发出去的不算。
     if (sent > 0) companion.noteSpoke(act.text);
     // 表情另起一条：OneBot 的 image 段不能和文字合并成一个气泡。
@@ -3277,7 +3297,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       await sleep(plan.delayMs);
       if (interrupted()) break;
       let raw = '';
-      try { raw = await session.continue(CONTINUE_NOTE); }
+      try { raw = await session.continue(continueNote(failures)); }
       catch (e) { log.warn?.(`她接着讲没讲成：${e.message}`); break; }
       if (interrupted()) break;
       const next = parseActions(raw);
@@ -3285,12 +3305,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       if (next.text) appendTranscript(dataDir, { at: now(), role: 'assistant', text: next.text });
       for (const part of splitReply(next.text)) {
         if (interrupted()) break;
-        try { await sleep(plan.delayMs); await sendText(onebot, msg, part); }
-        catch (e) {
-          log.warn?.(`接着讲的那句没发出去：${e.message}，重试一次`);
-          try { await sleep(plan.delayMs * 2); await sendText(onebot, msg, part); }
-          catch (e2) { log.warn?.(`这一句还是没发出去：${e2.message}`); }
-        }
+        await deliverPart(part);
       }
       if (next.text) companion.noteSpoke(next.text);
       if (next.stickers.length) {
@@ -3298,7 +3313,12 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       }
       cur = next;
     }
-    return { ...r, sent, plan, sticker, continued, merged: batch.texts.length };
+    // 记到下一轮：她的历史里有这几句，他那边没有——不说，她会当他已经读过。
+    deliveryNote = failures.length
+      ? `【上一轮没发到你那边】第 ${failures.join('、')} 条没发出去（发送失败），他没看到。别当成他读过了；要补就补一句，别装作已经说过。`
+      : '';
+    deliveryAt = now();
+    return { ...r, sent, plan, sticker, continued, merged: batch.texts.length, failed: failures };
   }
 
   const saveConfig = (patch = {}) => {    const before = { onebot: { ...(config.onebot || {}) }, enabled: config.enabled };
