@@ -1,7 +1,7 @@
 // 消息映射与拆条：协议细节在这里钉死，真机出问题时先怀疑传输层。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { forwardIdOf, forwardPicCount, forwardPicSegments, normalizeMessage, renderForward, splitReply, withoutStageDirections } from '../src/message.js';
+import { forwardIdOf, forwardIds, forwardPicCount, forwardPicSegments, normalizeMessage, renderForward, splitReply, withoutStageDirections } from '../src/message.js';
 
 const base = { post_type: 'message', self_id: 100, time: 1700000000 };
 
@@ -156,6 +156,31 @@ test('转发里的图数得清：正文被截断也不影响总数', () => {
   assert.equal(forwardPicCount(nodes), 3);
   assert.equal(forwardPicCount(null), 0);
   assert.equal(forwardPicSegments(nodes, { max: 2 }).length, 2, '接进链路的最多几张');
+});
+
+test('转发里套着的转发：认出里层 id（去重、有上限）', () => {
+  const nodes = [
+    { message: [{ type: 'forward', data: { id: 'A' } }, { type: 'text', data: { text: 'x' } }] },
+    { message: [{ type: 'forward', data: { id: 'B' } }, { type: 'forward', data: { id: 'A' } }] },
+    { message: [{ type: 'text', data: { text: 'y' } }] },
+  ];
+  assert.deepEqual(forwardIds(nodes), ['A', 'B'], '去重，按出现顺序');
+  assert.deepEqual(forwardIds(nodes, { max: 1 }), ['A'], '有上限：再深就不是看一眼了');
+  assert.deepEqual(forwardIds(null), []);
+});
+
+test('转发里套着的转发：有材料就展开，没有材料仍是「[转发]」', () => {
+  const nodes = [
+    { sender: { nickname: '璃湘' }, message: [{ type: 'text', data: { text: '你看这个' } }, { type: 'forward', data: { id: 'A' } }] },
+  ];
+  const nested = new Map([['A', '阿明：周末去爬山\n小红：我也去']]);
+  const out = renderForward(nodes, { nested });
+  assert.match(out, /你看这个/);
+  assert.match(out, /里面还转了一条记录/, '要说明那是里层的内容');
+  assert.match(out, /阿明：周末去爬山/, '里层的话她要读得到');
+  assert.match(out, /小红：我也去/);
+  assert.doesNotMatch(out, /\[转发\]/);
+  assert.match(renderForward(nodes), /\[转发\]/, '没查里层时保持旧行为');
 });
 
 test('转发太长会截断，不把整段聊天记录塞进来', () => {

@@ -225,13 +225,36 @@ export function forwardIdOf(segments) {
   return seg ? String(seg.data.id) : '';
 }
 
-/** 把转发进来的几条消息压成「谁：说了什么」。图/表情只留标签，不假装看过。 */
-export function renderForward(nodes, { maxNodes = 30, maxChars = 600 } = {}) {
+/**
+ * 转发记录里又套着的转发：拿到里层 id，好再查一层。
+ * QQ 上「合并转发里再转一条」很常见；只查外层的话，里层只会剩下「[转发]」三个字。
+ */
+export function forwardIds(nodes, { max = 3 } = {}) {
+  const out = [];
+  for (const n of (Array.isArray(nodes) ? nodes : [])) {
+    for (const s of (Array.isArray(n?.message) ? n.message : [])) {
+      if (s?.type !== 'forward' || !s?.data?.id) continue;
+      const id = String(s.data.id);
+      if (!out.includes(id)) out.push(id);
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
+/**
+ * 把转发进来的几条消息压成「谁：说了什么」。图/表情只留标签，不假装看过。
+ * nested：里层转发的 id → 已经渲染好的文字（host 查回来的）；有就展开，没有就留「[转发]」。
+ */
+export function renderForward(nodes, { maxNodes = 30, maxChars = 600, nested = null } = {}) {
   const lines = [];
   for (const n of (Array.isArray(nodes) ? nodes : []).slice(0, maxNodes)) {
     const who = String(n?.sender?.card || n?.sender?.nickname || '某人');
     const body = (Array.isArray(n?.message) ? n.message : [])
-      .map(segText)
+      .map((s) => {
+        const inner = s?.type === 'forward' && nested instanceof Map ? nested.get(String(s.data?.id || '')) : '';
+        return inner ? `（里面还转了一条记录：${String(inner).replace(/\n/g, ' / ')}）` : segText(s);
+      })
       .join('')
       .replace(/\s+/g, ' ')
       .trim();

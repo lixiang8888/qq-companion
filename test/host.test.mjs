@@ -2322,6 +2322,48 @@ test('转发记录里几十张图：数量按整份记录说，不按被截断�
   assert.match(text, /后面 18 张没看/, '剩下多少也要说清');
 });
 
+test('转发里套着转发：里层也读得到，图数也把里层算上', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-fwdnest-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  const sent = [];
+  const base = perceptionFetch(sent, '{"title":"漫画","desc":"一张漫画","slots":{}}');
+  const asked = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/get_forward_msg')) {
+      const id = JSON.parse(init?.body || '{}').id;
+      asked.push(id);
+      const messages = id === 'INNER'
+        ? [
+          { sender: { nickname: '阿明' }, message: [{ type: 'text', data: { text: '周末去爬山' } }] },
+          { sender: { nickname: '小红' }, message: [{ type: 'image', data: { url: 'https://p.qpic.cn/x/nested1' } }] },
+        ]
+        : [
+          { sender: { nickname: '璃湘' }, message: [{ type: 'text', data: { text: '你看这个' } }, { type: 'forward', data: { id: 'INNER' } }] },
+        ];
+      return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { messages } }) };
+    }
+    return base(url, init);
+  };
+  const ctx = visionCtx();
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  await host.handleEvent({
+    post_type: 'message', message_type: 'private', user_id: 42, time: Math.floor(NOON / 1000),
+    message: [{ type: 'forward', data: { id: 'OUTER' } }],
+  });
+
+  const last = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1);
+  const text = last.content.map((c) => c.text || '').join('');
+  assert.match(text, /你看这个/);
+  assert.match(text, /里面还转了一条记录/, '里层要展开，不能只剩 [转发]');
+  assert.match(text, /阿明：周末去爬山/, '里层的话她读得到');
+  assert.match(text, /里面还转了一条记录/, '里层是展开的，不是又一个空信封');
+  assert.deepEqual(asked.sort(), ['INNER', 'OUTER'], '里层也要真的去查');
+  assert.match(text, /一共 1 张图/, '里层的图也要算进总数');
+  const idx = JSON.parse(readFileSync(join(dataDir, 'perception.json'), 'utf8'));
+  assert.equal(idx.records[0].source, 'forward', '里层转发的图也不是他发的');
+});
+
 // ---- 2026-12-05：入队不等媒体预处理（下载/看图挂在消息上，轮次里再等）----
 test('媒体消息：下载/看图不挡入队——窗口先开，预处理在这一轮里等', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-mediaasync-'));

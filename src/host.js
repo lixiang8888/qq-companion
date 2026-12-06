@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createJsonStore } from './store.js';
 import { createOneBot, sendImage, sendPoke, sendShake, sendText } from './onebot.js';
-import { forwardIdOf, forwardPicCount, forwardPicSegments, normalizeMessage, quoteLine, renderForward, replyIdOf, setEmojiNames, setFaceNames, splitReply } from './message.js';
+import { forwardIdOf, forwardIds, forwardPicCount, forwardPicSegments, normalizeMessage, quoteLine, renderForward, replyIdOf, setEmojiNames, setFaceNames, splitReply } from './message.js';
 import { ANIMATION_PROMPT, MAX_IMAGE_BYTES, MAX_LOCAL_BYTES, dataUrlOf, describeImage, extractGifFrames, framesPerImage, imageSegmentsOf, imageSourceOf, mimeOf, shrinkImage, sniffMime, videoSegmentsOf, withImageText } from './vision.js';
 import { MAX_VIDEO_BYTES, VIDEO_PROMPT, findFfmpeg, videoSheet, withVideoText } from './video.js';
 import { extractQuestions, leftoverQuestions, pendingLine } from './topics.js';
@@ -3070,22 +3070,42 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
    * 他转发了聊天记录：转发段里只有一个 id，内容在 `get_forward_msg` 里。
    * 以前只留「[转发]」两个字，她只能说「转发过来是空的」。
    * 明确写出「不是他说的」——转发里的话可能是任何人的，别让她当成他的态度。
+   * 聊天记录里再套一条聊天记录在 QQ 上很常见：里层也查一层，不然她只看到「[转发]」。
    */
+  // 只展开一层、最多三条：再深、再多就不是「看一眼」，是让她去读一整天的群聊。
+  const MAX_NESTED_FORWARDS = 3;
+
   async function withForward(msg) {
     const id = forwardIdOf(msg.segments);
     if (!id) return msg;
     try {
       const r = await onebot.call('get_forward_msg', { id });
-      const body = renderForward(r?.messages);
+      // 里层并行查：三层套娃串行等就是三倍延迟（合并窗口早就过了，她还在等）。
+      const inner = new Map();
+      const innerNodes = [];
+      await Promise.all(forwardIds(r?.messages, { max: MAX_NESTED_FORWARDS }).map(async (nid) => {
+        try {
+          const sub = await onebot.call('get_forward_msg', { id: nid });
+          const text = renderForward(sub?.messages, { maxChars: 400 });
+          if (text) inner.set(nid, text);
+          if (Array.isArray(sub?.messages)) innerNodes.push(...sub.messages);
+        } catch (e) {
+          log.warn?.(`查套着的转发失败：${e.message}`);
+        }
+      }));
+      const body = renderForward(r?.messages, { nested: inner });
       // 转发里的图以前只剩 [图片]，她只能说「转发的图片看不见」。前几张接进这一轮的看图链路。
-      const pics = forwardPicSegments(r?.messages);
+      // 里层的图也算：不然「一共几张」会少说。
+      const nodes = [...(Array.isArray(r?.messages) ? r.messages : []), ...innerNodes];
+      const pics = forwardPicSegments(nodes);
+      const total = forwardPicCount(nodes);
       if (!body && !pics.length) return { ...msg, text: `${msg.text}（他转发了一段聊天记录，但里面没读出文字）` };
       const said = body || '（只有图，没有文字）';
       return {
         ...msg,
         segments: [...(msg.segments || []), ...pics],
         // 一共几张图：转发记录可能几十张，正文只列前几条，数量得单独数。
-        forwardPicTotal: forwardPicCount(r?.messages),
+        forwardPicTotal: total,
         text: `${msg.text}（他转发了一段聊天记录，下面这些话和图都不是他说的：\n${said}）`,
       };
     } catch (e) {
