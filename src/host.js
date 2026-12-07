@@ -497,22 +497,31 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       // 和「他是不是在说一张图」不是一回事——「回来」也能在旧图标题里碰到同一个词。
       // 刚发过的图不走这里：近窗口（recentShots）本来就会带给她。
       const explicit = /图|照片|截图|画面|表情|那张|这张|你看到/.test(q);
-      if (!explicit) return blank;
       const usable = (idx.records || []).filter((r) => r.thumb || r.file || r.desc);
-      const hits = candidates(usable, text, { now: t });
+      // 转发记录里的图她只是「读」到过，不是他发给她的：以后聊到里面的具体内容（不一定带「图」字）
+      // 也该把那张找回来（用户 2026-12-07 要求）。没提图时只认强命中——转发记录很长，
+      // 随便一句话撞上的分很低，别把闲聊当成「在说那张图」。普通图仍要他真提到图。
+      const implicit = !explicit;
+      const hits = explicit ? candidates(usable, text, { now: t }) : [];
+      if (implicit) {
+        hits.push(...candidates(usable.filter((r) => r.source === 'forward'), text, { now: t })
+          .filter((h) => h.score >= REOPEN_SCORE));
+      }
       if (!hits.length) return blank;
+      hits.sort((a, b) => b.score - a.score);
       const best = hits[0];
       const picks = hits.map((h) => h.rec);
       let hit = picks[0];
       const top = picks.slice(0, 4);
-      if (top.length > 1 && canRecheck(recheckState, t)) {
+      // 没提图的（转发内容）哪怕只有一个候选也要复核：硬贴一张错图比说没想起来糟。
+      if ((top.length > 1 || implicit) && canRecheck(recheckState, t)) {
         // 只把真的读得到的那几张发给模型——序号要按「它看到的顺序」算，不然会错位。
         const looked = [];
         for (const r of top) {
           if (!(r.thumb || r.file)) continue;   // 只有描述的老图：没像素可看，跳过复核
           try { looked.push({ rec: r, url: dataUrlOf(readFileSync(join(dataDir, r.thumb || r.file))) }); } catch { /* 文件没了就不给它看 */ }
         }
-        if (looked.length > 1) {
+        if (looked.length > (implicit ? 0 : 1)) {
           recheckState.at = noteRecheck(recheckState, t).at;
           const credentials = typeof ctx.get === 'function' ? ctx.get('credentials') : undefined;
           const got = credentials?.resolve ? await credentials.resolve('DEEPSEEK_API_KEY').catch(() => null) : null;
@@ -1021,10 +1030,13 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const screenNow = screenStore.load();
     // 他在说「那张图」：翻出她真看到过的那一张（先文字召回，再让模型看缩略图）。
     // 带图的那一轮不去翻：他的图就在眼前，而且刚入库的那条会被自己召回成「以前看到过的」。
-    const withPicture = Boolean(msg?.images?.length);
-    const shot = withPicture ? { line: '', at: t } : await recallPerception(msg?.text, t);
+    // 这一轮她手里就有画面（他直接发的图，或刚读到的转发记录）：不用去翻旧图。
+    // 转发记录的图这一轮只给描述（msg.images 为空），但「刚看过」这件事得自己知道——
+    // 不然 recallPerception 会把她刚读到的描述当成旧回忆，再贴一张原图回来。
+    const justSaw = Boolean(msg?.images?.length) || Boolean(Number(msg?.forwardPicTotal) > 0);
+    const shot = justSaw ? { line: '', at: t } : await recallPerception(msg?.text, t);
     // 近窗口的图不靠检索：还在聊的事，不该等他说出「图」字才想起来。
-    const near = withPicture ? [] : recentShots(perceptionStore.load().records, { now: t, history: session.snapshot().history });
+    const near = justSaw ? [] : recentShots(perceptionStore.load().records, { now: t, history: session.snapshot().history });
     const shotLines = [...near.map((r) => recentLine(r, t)), shot.line].filter(Boolean).slice(0, 3);
     const mind = mindLine(novelStore.load(), t);
     const sit = situationsFor(msg?.text, { at: t });
@@ -2988,7 +3000,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         out.seen.push({ ...r, text: r.ok ? pic.desc : '', forward, frames: anim.frames.length, pages: anim.pages, bytes: bytes.length, mime });
         if (r.ok) out.pending.push({ ...pic, forward, bytes, mime, frames: Number(anim.pages) || anim.frames.length, at: now() });
         // 一张动图可以给两帧看动作；连发多张图时每张只占一个名额，别让第二帧挤掉后面那张。
-        out.shown.push(...anim.frames.slice(0, framesPerImage(segs.length, anim.frames.length, MAX_TURN_IMAGES)));
+        if (!forward) out.shown.push(...anim.frames.slice(0, framesPerImage(segs.length, anim.frames.length, MAX_TURN_IMAGES)));
       } else {
         // 静态大图：先缩小再发。以前这里直接判「太大」跳过，于是十几兆的原图永远看不到。
         let small = bytes;
@@ -2998,7 +3010,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           small = shrunk;
         }
         const url = dataUrlOf(small, sniffMime(small) || mime);
-        out.shown.push(url);
+        // 转发里的图这一轮不贴原图：二十张原图会把上下文和费用撑爆。她先靠描述「知道」，
+        // 以后聊到具体内容再由 recallPerception 把那一张原图塞回来（用户 2026-12-07 要求）。
+        if (!forward) out.shown.push(url);
         const r = await describeImage({ dataUrl: url, prompt: PERCEPTION_PROMPT, key, fetchImpl });
         const pic = parsePerception(r.ok ? r.text : '');
         out.seen.push({ ...r, text: r.ok ? pic.desc : '', bytes: small.length, mime: sniffMime(small) || mime, forward });

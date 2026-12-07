@@ -2300,9 +2300,53 @@ test('转发的聊天记录里有图：她看得到图，也知道不是他发�
   const text = last.content.map((c) => c.text || '').join('');
   assert.match(text, /转发来的第 1 张图：一张漫画/, '转发里的图要看图、把描述带进正文');
   assert.match(text, /不是他说的/, '得说清这些话和图不是他说的');
-  assert.equal(last.content.filter((c) => c.type === 'image').length, 1, '原图也贴给她了');
+  // 2026-12-07 用户要求：读记录时先只给描述，原图留到后面聊到具体内容再贴。
+  assert.equal(last.content.filter((c) => c.type === 'image').length, 0, '读记录时不贴原图');
   const idx = JSON.parse(readFileSync(join(dataDir, 'perception.json'), 'utf8'));
   assert.equal(idx.records[0].source, 'forward', '记忆里要分清这是转发的图');
+});
+
+test('读记录时不贴原图；后来聊到里面的内容，再把那张原图塞回来', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-fwdreopen-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  const sent = [];
+  // 第一次视觉调用是读转发里的图（描述），第二次是「复核」它是不是他说的那张。
+  let visionCalls = 0;
+  const base = perceptionFetch(sent, '{"title":"漫画一格","desc":"一张漫画，画着流泪的男生","slots":{"what":["漫画"]}}');
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('api.deepseek.com/chat/completions')) {
+      visionCalls += 1;
+      if (visionCalls > 1) return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '{"pick":1}' } }] }) };
+    }
+    if (String(url).endsWith('/get_forward_msg')) {
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          status: 'ok', retcode: 0,
+          data: { messages: [{ sender: { nickname: '璃湘' }, message: [{ type: 'image', data: { url: 'https://p.qpic.cn/x/fwd-manga' } }] }] },
+        }),
+      };
+    }
+    return base(url, init);
+  };
+  const ctx = visionCtx();
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  await host.handleEvent({
+    post_type: 'message', message_type: 'private', user_id: 42, time: Math.floor(NOON / 1000),
+    message: [{ type: 'forward', data: { id: 'F1' } }],
+  });
+  // 读记录的那一轮：原图不贴，只有描述。
+  assert.equal(ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1).content.filter((c) => c.type === 'image').length, 0);
+
+  // 后来他聊到图里的具体内容（没说「图」字）：应该把那原图找回来贴给她。
+  await host.handleEvent({ post_type: 'message', message_type: 'private', user_id: 42, raw_message: '那个流泪的男生后来怎么样了', time: Math.floor(NOON / 1000) });
+
+  const last = ctx.calls[1].messages.filter((m) => m.role === 'user').at(-1);
+  const pics = (last.content || []).filter((c) => c.type === 'image');
+  assert.equal(pics.length, 1, '聊到具体内容就把那张原图塞回来');
+  assert.ok(pics[0].attachment?.attachmentId, '走的是 DSH 的图片块');
+  assert.match(systemOf(ctx.calls[1]), /他转发来的/, '上下文里也要说明这是转发里的图');
 });
 
 test('转发记录里几十张图：数量按整份记录说，最多看前 20 张', async () => {
