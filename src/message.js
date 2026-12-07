@@ -245,13 +245,20 @@ export function forwardIds(nodes, { max = 3 } = {}) {
 /**
  * 把转发进来的几条消息压成「谁：说了什么」。图/表情只留标签，不假装看过。
  * nested：里层转发的 id → 已经渲染好的文字（host 查回来的）；有就展开，没有就留「[转发]」。
+ * quotes：里层「回复」的 id → 被引用的原文；查不到也留一句标记，别让那句话凭空开始。
  */
-export function renderForward(nodes, { maxNodes = 30, maxChars = 600, nested = null } = {}) {
+export function renderForward(nodes, { maxNodes = 30, maxChars = 600, nested = null, quotes = null } = {}) {
   const lines = [];
   for (const n of (Array.isArray(nodes) ? nodes : []).slice(0, maxNodes)) {
     const who = String(n?.sender?.card || n?.sender?.nickname || '某人');
     const body = (Array.isArray(n?.message) ? n.message : [])
       .map((s) => {
+        // 转发里常见的「回复某条消息」：原文可能查得到，也可能早就没了。两者都要留痕迹。
+        if (s?.type === 'reply') {
+          const id = String(s?.data?.id ?? '');
+          const quoted = quotes instanceof Map && id ? quotes.get(id) : '';
+          return quoted ? `（在回复「${quoted}」）` : '（引用了一条消息，原文看不到了）';
+        }
         const inner = s?.type === 'forward' && nested instanceof Map ? nested.get(String(s.data?.id || '')) : '';
         return inner ? `（里面还转了一条记录：${String(inner).replace(/\n/g, ' / ')}）` : segText(s);
       })
@@ -264,6 +271,21 @@ export function renderForward(nodes, { maxNodes = 30, maxChars = 600, nested = n
   if (!out) return '';
   return out.length > maxChars ? `${out.slice(0, maxChars)}…（后面还有）` : out;
 }
+
+/** 转发记录里被「回复」的那些消息 id：能回查就写原文，查不到也要留个标记。 */
+export function forwardReplyIds(nodes, { max = 3 } = {}) {
+  const out = [];
+  for (const n of (Array.isArray(nodes) ? nodes : [])) {
+    for (const s of (Array.isArray(n?.message) ? n.message : [])) {
+      if (s?.type !== 'reply' || !s?.data?.id) continue;
+      const id = String(s.data.id);
+      if (!out.includes(id)) out.push(id);
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
 
 /** 转发里一共几张图：把「你只看了前两张」说准，别拿被截断的条数糊弄。 */
 export function forwardPicCount(nodes) {

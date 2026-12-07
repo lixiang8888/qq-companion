@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createJsonStore } from './store.js';
 import { createOneBot, sendImage, sendPoke, sendShake, sendText } from './onebot.js';
-import { forwardIdOf, forwardIds, forwardPicCount, forwardPicSegments, normalizeMessage, quoteLine, renderForward, replyIdOf, setEmojiNames, setFaceNames, splitReply } from './message.js';
+import { forwardIdOf, forwardIds, forwardPicCount, forwardPicSegments, forwardReplyIds, normalizeMessage, quoteLine, renderForward, replyIdOf, setEmojiNames, setFaceNames, splitReply } from './message.js';
 import { ANIMATION_PROMPT, MAX_IMAGE_BYTES, MAX_LOCAL_BYTES, dataUrlOf, describeImage, extractGifFrames, framesPerImage, imageSegmentsOf, imageSourceOf, mimeOf, shrinkImage, sniffMime, videoSegmentsOf, withImageText } from './vision.js';
 import { MAX_VIDEO_BYTES, VIDEO_PROMPT, findFfmpeg, videoSheet, withVideoText } from './video.js';
 import { extractQuestions, leftoverQuestions, pendingLine } from './topics.js';
@@ -2885,6 +2885,32 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     return Buffer.from(await res.arrayBuffer());
   }
 
+  // 转发记录能有多深、看多少：用户 2026-12-07 要求三层、20 张图、2000 字。
+  // 预算（FORWARD_FETCH_BUDGET）是所有层共用的：三层套满能查十几次，一条消息就把时间烧光。
+  const FORWARD_DEPTH = 3;           // 外层 + 里层 + 再里层
+  const MAX_NESTED_FORWARDS = 3;     // 每层最多查几条里层
+  const MAX_FORWARD_QUOTES = 3;      // 每层最多回查几条「回复」
+  const FORWARD_FETCH_BUDGET = 8;    // 所有层加起来最多再查几次（get_forward_msg / get_msg 共用）
+  const FORWARD_TEXT_CHARS = 2000;   // 一条转发渲染出来的文字上限（含里层）
+  const FORWARD_MAX_NODES = 100;     // 最多列多少条：2000 字按一条 20 字算也要 100 条
+  const MAX_LOOK_IMAGES = 20;        // 一轮最多真正看多少张图
+  const LOOK_IMAGE_CONCURRENCY = 4;  // 看图并发：20 张串行要一两分钟
+
+  /** 限并发地跑一批任务，结果按原顺序返回：20 张图串行等太久，全并发又会撞限流。 */
+  async function mapLimit(items, limit, fn) {
+    const out = new Array(items.length);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+      while (next < items.length) {
+        const i = next;
+        next += 1;
+        out[i] = await fn(items[i], i);
+      }
+    });
+    await Promise.all(workers);
+    return out;
+  }
+
   /**
    * 他发图了：先让模型看一眼，把描述变成文字接进正文。
    * 看不到就说看不到——她以前会编，是因为她手里只有「[图片]」三个字。
@@ -2892,45 +2918,65 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   async function withImages(msg) {
     const segs = imageSegmentsOf(msg.segments);
     if (!segs.length) return msg;
-    // 只看了前两张：不告诉她「还有几张」，她就会当成全看过了。看不清也要说清。
-    // 转发记录里往往是几十张图，正文只列前几条——数量按整份记录数，不按被截断的正文。
+    // 看不过来的要告诉她还有几张，不然她会当成全看过了。看不清也要说清。
+    // 转发记录里往往是几十张图：正文里放不下的按整份记录数，不按被截断的正文数。
     const forwardTotal = Number(msg.forwardPicTotal) || 0;
-    const more = forwardTotal > 0
-      ? `（他转发的记录里一共 ${forwardTotal} 张图，你只看了最前面 ${Math.min(2, forwardTotal)} 张，后面 ${Math.max(0, forwardTotal - 2)} 张没看——别当成全看过了）`
-      : (segs.length > 2
-        ? `（这一轮一共 ${segs.length} 张图，你只看了前两张，剩下 ${segs.length - 2} 张没看——别当成全看过了）`
-        : '');
+    const totalPics = forwardTotal > 0 ? forwardTotal : segs.length;
+    const lookedCount = Math.min(MAX_LOOK_IMAGES, totalPics);
+    const more = totalPics > lookedCount
+      ? (forwardTotal > 0
+        ? `（他转发的记录里一共 ${totalPics} 张图，你只看了最前面 ${lookedCount} 张，后面 ${totalPics - lookedCount} 张没看——别当成全看过了）`
+        : `（这一轮一共 ${totalPics} 张图，你只看了前 ${lookedCount} 张，剩下 ${totalPics - lookedCount} 张没看——别当成全看过了）`)
+      : '';
     const names = segs.map((s) => String(s?.data?.summary || '')).filter(Boolean);
     const credentials = typeof ctx.get === 'function' ? ctx.get('credentials') : undefined;
     const got = credentials?.resolve ? await credentials.resolve('DEEPSEEK_API_KEY').catch(() => null) : null;
     const key = typeof got === 'string' ? got : got?.value;
-    if (!key) return { ...msg, text: withImageText(msg.text, [], names) + more };
+    if (!key) {
+      // 没有视觉 key：一张都没看，就别照着「看了前 20 张」说——她会对着一张张 [图片] 编。
+      const blind = totalPics > 0 ? `（这一共 ${totalPics} 张图，你一张都没看到——别猜）` : more;
+      return { ...msg, text: withImageText(msg.text, [], names) + blind };
+    }
 
     const seen = [];
     // 这一轮真发给她看的原图。她当场看见的是画面本身，之后回想起的仍是那段文字描述。
     const shown = [];
     // 看到的图先挂在这条消息上；心情/权重/记忆 id 到这一轮开始才算得出来（见 drainPerceptions）。
     const pending = [];
+    // 4 路并发看图：20 张串行要一两分钟，合并窗口早就过了她还在等。
+    const looked = await mapLimit(segs.slice(0, Math.min(MAX_LOOK_IMAGES, segs.length)), LOOK_IMAGE_CONCURRENCY, lookOneImage);
     let forwardSeen = 0;
-    for (const seg of segs.slice(0, 2)) {
+    for (const one of looked) {
+      if (!one) continue;
+      for (const d of one.seen) {
+        // 转发来的第几张：按真正看过的顺序编号，并发也不把顺序说乱。
+        const entry = { ...d };
+        if (entry.forward) { forwardSeen += 1; entry.picIndex = forwardSeen; }
+        seen.push(entry);
+      }
+      shown.push(...one.shown);
+      pending.push(...one.pending);
+    }
+
+    async function lookOneImage(seg) {
+      const out = { seen: [], shown: [], pending: [] };
       let bytes;
       try {
         bytes = await imageBytesOf(seg);
       } catch (e) {
-        seen.push({ ok: false, reason: e.message });
-        continue;
+        out.seen.push({ ok: false, reason: e.message });
+        return out;
       }
       // 以前这里 sniffMime 认不出就退回「image/jpeg」——那是在说谎。
       // 超级表情的 url 给的是一个 zip，把它当 jpeg 发出去就是 HTTP 400，一整轮白瞎。
       const sniffed = sniffMime(bytes);
       if (!sniffed) {
-        seen.push({ ok: false, reason: '不是图片（多半是表情压缩包）', bytes: bytes.length });
-        continue;
+        out.seen.push({ ok: false, reason: '不是图片（多半是表情压缩包）', bytes: bytes.length });
+        return out;
       }
       const mime = sniffed;
-      // 转发里的图：不是他发的，描述和记忆都要能分清；顺带记第几张，别把顺序说乱。
+      // 转发里的图：不是他发的，描述和记忆都要能分清。
       const forward = seg?.data?.forward === true;
-      if (forward) forwardSeen += 1;
       // 动图：抽几帧一起看，否则模型只拿到第一帧（真机上「疯狂点头」会变成一张静止的脸）。
       // 十来兆的大动图抽四帧：再多也只是多花内存，认得出是什么就够了；普通表情包抽八帧，
       // 四帧会漏掉动作的中间态（抖一下、转个身这种，只看首尾像没在动）。
@@ -2939,26 +2985,27 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         // 帧多了要更多预算：一帧一帧看动作，思考会吃得更多（少了就是「帧收到了、描述是空的」）。
         const r = await describeImage({ dataUrls: anim.frames, prompt: `${ANIMATION_PROMPT}\n${PERCEPTION_PROMPT}`, key, fetchImpl, timeoutMs: 60000, maxTokens: 4000 });
         const pic = parsePerception(r.ok ? r.text : '');
-        seen.push({ ...r, text: r.ok ? pic.desc : '', forward, picIndex: forwardSeen, frames: anim.frames.length, pages: anim.pages, bytes: bytes.length, mime });
-        if (r.ok) pending.push({ ...pic, forward, bytes, mime, frames: Number(anim.pages) || anim.frames.length, at: now() });
-        // 一张动图可以给两帧看动作；但他连发两张图时每张只占一个名额，别让第二帧挤掉后面那张。
-        shown.push(...anim.frames.slice(0, framesPerImage(segs.length, anim.frames.length, MAX_TURN_IMAGES)));
+        out.seen.push({ ...r, text: r.ok ? pic.desc : '', forward, frames: anim.frames.length, pages: anim.pages, bytes: bytes.length, mime });
+        if (r.ok) out.pending.push({ ...pic, forward, bytes, mime, frames: Number(anim.pages) || anim.frames.length, at: now() });
+        // 一张动图可以给两帧看动作；连发多张图时每张只占一个名额，别让第二帧挤掉后面那张。
+        out.shown.push(...anim.frames.slice(0, framesPerImage(segs.length, anim.frames.length, MAX_TURN_IMAGES)));
       } else {
         // 静态大图：先缩小再发。以前这里直接判「太大」跳过，于是十几兆的原图永远看不到。
-        let out = bytes;
-        if (out.length > MAX_IMAGE_BYTES) {
-          const small = await shrinkImage(out);
-          if (!small) { seen.push({ ok: false, reason: '太大且压不小', bytes: out.length, mime }); continue; }
-          out = small;
+        let small = bytes;
+        if (small.length > MAX_IMAGE_BYTES) {
+          const shrunk = await shrinkImage(small);
+          if (!shrunk) { out.seen.push({ ok: false, reason: '太大且压不小', bytes: small.length, mime }); return out; }
+          small = shrunk;
         }
-        const url = dataUrlOf(out, sniffMime(out) || mime);
-        shown.push(url);
+        const url = dataUrlOf(small, sniffMime(small) || mime);
+        out.shown.push(url);
         const r = await describeImage({ dataUrl: url, prompt: PERCEPTION_PROMPT, key, fetchImpl });
         const pic = parsePerception(r.ok ? r.text : '');
-        seen.push({ ...r, text: r.ok ? pic.desc : '', bytes: out.length, mime: sniffMime(out) || mime, forward, picIndex: forwardSeen });
+        out.seen.push({ ...r, text: r.ok ? pic.desc : '', bytes: small.length, mime: sniffMime(small) || mime, forward });
         // 存的是原图字节，不是缩小后那份——要留高清就留原的。
-        if (r.ok) pending.push({ ...pic, forward, bytes, mime, frames: 1, at: now() });
+        if (r.ok) out.pending.push({ ...pic, forward, bytes, mime, frames: 1, at: now() });
       }
+      return out;
     }
     if (!seen.some((d) => d.ok)) log.warn?.(`看图没看成：${seen.map((d) => d.reason).join('；')}`);
     // 留一份现场：看图失败时看不到控制台日志，只能靠这个文件回查。
@@ -3070,34 +3117,73 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
    * 他转发了聊天记录：转发段里只有一个 id，内容在 `get_forward_msg` 里。
    * 以前只留「[转发]」两个字，她只能说「转发过来是空的」。
    * 明确写出「不是他说的」——转发里的话可能是任何人的，别让她当成他的态度。
-   * 聊天记录里再套一条聊天记录在 QQ 上很常见：里层也查一层，不然她只看到「[转发]」。
+   * 聊天记录里还能套聊天记录、套引用消息：按层查，查不到也留痕迹。
    */
-  // 只展开一层、最多三条：再深、再多就不是「看一眼」，是让她去读一整天的群聊。
-  const MAX_NESTED_FORWARDS = 3;
+
+  /** 转发里的「回复」：能回查就写原文，查不到也留一句标记（不然那句话像凭空开始的）。 */
+  async function resolveQuotes(nodes, quotes, budget) {
+    if (budget.left <= 0) return;
+    const ids = forwardReplyIds(nodes, { max: Math.min(MAX_FORWARD_QUOTES, budget.left) });
+    await Promise.all(ids.map(async (qid) => {
+      if (quotes.has(qid)) return;
+      budget.left -= 1;
+      try {
+        const m = await onebot.call('get_msg', { message_id: Number(qid) });
+        quotes.set(qid, quoteLine(m?.message) || '');
+      } catch (e) {
+        log.warn?.(`查转发里引用的消息失败：${e.message}`);
+        quotes.set(qid, '');
+      }
+    }));
+  }
+
+  /**
+   * 把转发里套的转发一层层查出来（最多 FORWARD_DEPTH 层）。
+   * 返回 { nested: id→渲染文本, nodes: 里层所有消息节点（图数/图源要用） }。
+   * 预算所有层共用：三层套满能查十几次，一条消息就把时间烧光。
+   */
+  async function resolveForwards(nodes, level, budget, quotes) {
+    const nested = new Map();
+    const extra = [];
+    await resolveQuotes(nodes, quotes, budget);
+    if (level >= FORWARD_DEPTH || budget.left <= 0) return { nested, nodes: extra };
+    const ids = forwardIds(nodes, { max: Math.min(MAX_NESTED_FORWARDS, budget.left) });
+    if (!ids.length) return { nested, nodes: extra };
+    const fetched = await Promise.all(ids.map(async (nid) => {
+      budget.left -= 1;
+      try {
+        const sub = await onebot.call('get_forward_msg', { id: nid });
+        return { nid, messages: Array.isArray(sub?.messages) ? sub.messages : [] };
+      } catch (e) {
+        log.warn?.(`查第 ${level + 1} 层转发失败：${e.message}`);
+        return null;
+      }
+    }));
+    for (const s of fetched) {
+      if (!s) continue;
+      const deeper = await resolveForwards(s.messages, level + 1, budget, quotes);
+      const text = renderForward(s.messages, { maxNodes: FORWARD_MAX_NODES, maxChars: FORWARD_TEXT_CHARS, nested: deeper.nested, quotes });
+      if (text) nested.set(s.nid, text);
+      extra.push(...s.messages, ...deeper.nodes);
+    }
+    return { nested, nodes: extra };
+  }
 
   async function withForward(msg) {
     const id = forwardIdOf(msg.segments);
     if (!id) return msg;
     try {
       const r = await onebot.call('get_forward_msg', { id });
-      // 里层并行查：三层套娃串行等就是三倍延迟（合并窗口早就过了，她还在等）。
-      const inner = new Map();
-      const innerNodes = [];
-      await Promise.all(forwardIds(r?.messages, { max: MAX_NESTED_FORWARDS }).map(async (nid) => {
-        try {
-          const sub = await onebot.call('get_forward_msg', { id: nid });
-          const text = renderForward(sub?.messages, { maxChars: 400 });
-          if (text) inner.set(nid, text);
-          if (Array.isArray(sub?.messages)) innerNodes.push(...sub.messages);
-        } catch (e) {
-          log.warn?.(`查套着的转发失败：${e.message}`);
-        }
-      }));
-      const body = renderForward(r?.messages, { nested: inner });
-      // 转发里的图以前只剩 [图片]，她只能说「转发的图片看不见」。前几张接进这一轮的看图链路。
+      const outer = Array.isArray(r?.messages) ? r.messages : [];
+      // 里层/引用并行查、所有层共用一个预算：三层串行等就是三倍延迟（窗口早过了，她还在等）。
+      const budget = { left: FORWARD_FETCH_BUDGET };
+      const quotes = new Map();
+      const tree = await resolveForwards(outer, 1, budget, quotes);
+      const body = renderForward(outer, { maxNodes: FORWARD_MAX_NODES, maxChars: FORWARD_TEXT_CHARS, nested: tree.nested, quotes });
+      // 转发里的图以前只剩 [图片]，她只能说「转发的图片看不见」。前 20 张接进这一轮的看图链路。
       // 里层的图也算：不然「一共几张」会少说。
-      const nodes = [...(Array.isArray(r?.messages) ? r.messages : []), ...innerNodes];
-      const pics = forwardPicSegments(nodes);
+      const nodes = [...outer, ...tree.nodes];
+      const pics = forwardPicSegments(nodes, { max: MAX_LOOK_IMAGES });
       const total = forwardPicCount(nodes);
       if (!body && !pics.length) return { ...msg, text: `${msg.text}（他转发了一段聊天记录，但里面没读出文字）` };
       const said = body || '（只有图，没有文字）';

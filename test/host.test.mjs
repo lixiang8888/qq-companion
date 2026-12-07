@@ -1771,23 +1771,44 @@ test('陌生人私聊：叫不动她，也不会把原话塞进你的下一轮',
   assert.doesNotMatch(systemOf(ctx.calls[0]), /翻到的原话/, '陌生人的话不能漏进你的上下文');
 });
 
-test('一条回复里三张图：看不了也要说清只看了两张', async () => {
+test('一条消息超过 20 张图：看不了也要说清只看了二十张', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-manyimg-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
   const sent = [];
-  const fetchImpl = async (url, init) => gwOk(sent, init?.body);
-  const ctx = fakeCtx({ reply: '好看' });
+  const ctx = visionCtx();
+  const fetchImpl = perceptionFetch(sent, '{"title":"图","desc":"一张图","slots":{}}');
   const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
 
   const img = (n) => ({ type: 'image', data: { url: `https://p.qpic.cn/x/${n}` } });
   await host.handleEvent({
     post_type: 'message', message_type: 'private', user_id: 42,
-    message: [{ type: 'text', data: { text: '看这几张' } }, img(1), img(2), img(3)],
+    message: [{ type: 'text', data: { text: '看这几张' } }, ...Array.from({ length: 21 }, (_, i) => img(i + 1))],
     time: Math.floor(NOON / 1000),
   });
 
   const rec = host.memory.card().records.at(-1);
-  assert.match(rec.text, /还有|没看/, '要让她知道自己漏看了，不然她会当成全看过');
+  assert.match(rec.text, /一共 21 张图/, '数得清一共几张');
+  assert.match(rec.text, /只看了前 20 张，剩下 1 张没看/, '要让她知道自己漏看了，不然她会当成全看过');
+  // 记忆正文里的图像描述会被剥进 detail（见 memoryBlock），所以在 detail 里查。
+  assert.match(String(rec.detail || ''), /一张图/, '真看了的描述要存进记忆细节');
+});
+
+test('没有视觉 key：一张都没看就直说，别按「看了前 20 张」编', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-nokey-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  const sent = [];
+  const ctx = fakeCtx({ reply: '好看' });
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl: async (url, init) => gwOk(sent, init?.body) });
+
+  await host.handleEvent({
+    post_type: 'message', message_type: 'private', user_id: 42,
+    message: [{ type: 'text', data: { text: '看图' } }, { type: 'image', data: { url: 'https://p.qpic.cn/x/1' } }],
+    time: Math.floor(NOON / 1000),
+  });
+
+  const rec = host.memory.card().records.at(-1);
+  assert.match(rec.text, /一张都没看到/, '没 key 就是没看到，别说看了');
+  assert.doesNotMatch(rec.text, /只看了前 20 张/);
 });
 
 test('重答时归档只有发出去的那版：草稿不算她说过的话', async () => {
@@ -2284,7 +2305,7 @@ test('转发的聊天记录里有图：她看得到图，也知道不是他发�
   assert.equal(idx.records[0].source, 'forward', '记忆里要分清这是转发的图');
 });
 
-test('转发记录里几十张图：数量按整份记录说，不按被截断的正文', async () => {
+test('转发记录里几十张图：数量按整份记录说，最多看前 20 张', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-fwdcount-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
   const sent = [];
@@ -2297,7 +2318,7 @@ test('转发记录里几十张图：数量按整份记录说，不按被截断�
         json: async () => ({
           status: 'ok', retcode: 0,
           data: {
-            messages: Array.from({ length: 20 }, (_, i) => ({
+            messages: Array.from({ length: 25 }, (_, i) => ({
               sender: { nickname: '璃湘' },
               message: [{ type: 'image', data: { url: `https://p.qpic.cn/x/fwd${i}` } }],
             })),
@@ -2317,9 +2338,11 @@ test('转发记录里几十张图：数量按整份记录说，不按被截断�
 
   const last = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1);
   const text = last.content.map((c) => c.text || '').join('');
-  assert.match(text, /一共 20 张图/, '转发记录一共几张要数准（正文只列前 30 条）');
-  assert.match(text, /只看了最前面 2 张/, '只看了前两张');
-  assert.match(text, /后面 18 张没看/, '剩下多少也要说清');
+  assert.match(text, /一共 25 张图/, '转发记录一共几张要数准（正文只列前 30 条）');
+  assert.match(text, /只看了最前面 20 张/, '2026-12-07 用户要求：能看到 20 张');
+  assert.match(text, /后面 5 张没看/, '剩下多少也要说清');
+  assert.match(text, /转发来的第 20 张图/, '第 20 张真的看了');
+  assert.doesNotMatch(text, /第 21 张图/, '超过 20 张的不看，别假装');
 });
 
 test('转发里套着转发：里层也读得到，图数也把里层算上', async () => {
@@ -2359,9 +2382,61 @@ test('转发里套着转发：里层也读得到，图数也把里层算上', as
   assert.match(text, /阿明：周末去爬山/, '里层的话她读得到');
   assert.match(text, /里面还转了一条记录/, '里层是展开的，不是又一个空信封');
   assert.deepEqual(asked.sort(), ['INNER', 'OUTER'], '里层也要真的去查');
-  assert.match(text, /一共 1 张图/, '里层的图也要算进总数');
   const idx = JSON.parse(readFileSync(join(dataDir, 'perception.json'), 'utf8'));
   assert.equal(idx.records[0].source, 'forward', '里层转发的图也不是他发的');
+});
+
+test('转发能套三层；第三层之后不再展开；记录里的引用消息能回查原文', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-fwd3-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  const sent = [];
+  const base = perceptionFetch(sent, '{"title":"x","desc":"一张图","slots":{}}');
+  const asked = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init?.body || '{}');
+    if (String(url).endsWith('/get_forward_msg')) {
+      const id = body.id;
+      asked.push(id);
+      const level = {
+        L1: [{ sender: { nickname: 'A' }, message: [
+          { type: 'text', data: { text: '第一层的话' } },
+          { type: 'forward', data: { id: 'L2' } },
+        ] }],
+        L2: [{ sender: { nickname: 'B' }, message: [
+          { type: 'text', data: { text: '第二层的话' } },
+          { type: 'forward', data: { id: 'L3' } },
+        ] }],
+        L3: [{ sender: { nickname: 'C' }, message: [
+          { type: 'reply', data: { id: '9001' } },
+          { type: 'text', data: { text: '第三层的话' } },
+          { type: 'forward', data: { id: 'L4' } },
+        ] }],
+        L4: [{ sender: { nickname: 'D' }, message: [{ type: 'text', data: { text: '第四层不该展开' } }] }],
+      }[id];
+      return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { messages: level || [] } }) };
+    }
+    if (String(url).endsWith('/get_msg')) {
+      assert.equal(String(body.message_id), '9001', '引用按消息 id 回查');
+      return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message: [{ type: 'text', data: { text: '被引用的原话' } }] } }) };
+    }
+    return base(url, init);
+  };
+  const ctx = visionCtx();
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  await host.handleEvent({
+    post_type: 'message', message_type: 'private', user_id: 42, time: Math.floor(NOON / 1000),
+    message: [{ type: 'forward', data: { id: 'L1' } }],
+  });
+
+  const last = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1);
+  const text = last.content.map((c) => c.text || '').join('');
+  assert.match(text, /第一层的话/);
+  assert.match(text, /第二层的话/, '第二层要展开');
+  assert.match(text, /第三层的话/, '第三层也要展开（用户要求三层）');
+  assert.match(text, /在回复「被引用的原话」/, '转发里的引用消息能回查原文');
+  assert.doesNotMatch(text, /第四层不该展开/, '第四层不再展开');
+  assert.ok(!asked.includes('L4'), '第四层不该去查');
 });
 
 // ---- 2026-12-05：入队不等媒体预处理（下载/看图挂在消息上，轮次里再等）----

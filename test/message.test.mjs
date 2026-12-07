@@ -1,7 +1,7 @@
 // 消息映射与拆条：协议细节在这里钉死，真机出问题时先怀疑传输层。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { forwardIdOf, forwardIds, forwardPicCount, forwardPicSegments, normalizeMessage, renderForward, splitReply, withoutStageDirections } from '../src/message.js';
+import { forwardIdOf, forwardIds, forwardPicCount, forwardReplyIds, forwardPicSegments, normalizeMessage, renderForward, splitReply, withoutStageDirections } from '../src/message.js';
 
 const base = { post_type: 'message', self_id: 100, time: 1700000000 };
 
@@ -181,6 +181,29 @@ test('转发里套着的转发：有材料就展开，没有材料仍是「[转�
   assert.match(out, /小红：我也去/);
   assert.doesNotMatch(out, /\[转发\]/);
   assert.match(renderForward(nodes), /\[转发\]/, '没查里层时保持旧行为');
+});
+
+test('转发里的引用消息：能回查就写原文，查不到也留标记', () => {
+  const nodes = [
+    { sender: { nickname: '阿明' }, message: [{ type: 'reply', data: { id: '9001' } }, { type: 'text', data: { text: '你看这句' } }] },
+    { sender: { nickname: '小红' }, message: [{ type: 'reply', data: { id: '9002' } }, { type: 'text', data: { text: '嗯' } }] },
+  ];
+  const quotes = new Map([['9001', '被引用的原话']]);
+  const out = renderForward(nodes, { quotes });
+  assert.match(out, /在回复「被引用的原话」/, '查得到的引用要写出原文');
+  assert.match(out, /引用了一条消息，原文看不到了/, '查不到的也要留痕迹，不能凭空开始');
+  assert.match(out, /你看这句/);
+  assert.deepEqual(forwardReplyIds(nodes), ['9001', '9002']);
+  assert.deepEqual(forwardReplyIds(nodes, { max: 1 }), ['9001'], '有上限');
+  assert.deepEqual(forwardReplyIds(null), []);
+});
+
+test('转发文字上限 2000 字：不是整份记录都塞进来', () => {
+  const nodes = Array.from({ length: 200 }, (_, i) => ({ sender: { nickname: 'A' }, message: [{ type: 'text', data: { text: `第${i}句：这是一段比较长的聊天内容，用来把两千字的上限顶满。` } }] }));
+  const out = renderForward(nodes, { maxNodes: 100, maxChars: 2000 });
+  assert.ok(out.length <= 2012, `截在 2000 字左右，实际 ${out.length}`);
+  assert.ok(out.length > 1500, '上限提高了：以前 600 字只够写几条');
+  assert.match(out, /…（后面还有）$/);
 });
 
 test('转发太长会截断，不把整段聊天记录塞进来', () => {
