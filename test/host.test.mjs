@@ -3355,3 +3355,77 @@ test('语义记忆：从他的原话学规矩，只有相关的那轮才带上�
   assert.match(tl, /香菜/);
 });
 
+// ---- 2026-12-08：她的空间一条都没发过。真实素材取数 + 「日常」信号 + 不在信号别只生效一次 ----
+const QZ_T0 = new Date(2026, 0, 2, 10, 0, 0).getTime();
+
+function qzoneSetup({ files = {}, ctxOpts = {} } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-qzone-'));
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    sent.push({ path: new URL(String(url)).pathname, body: JSON.parse(init?.body || '{}') });
+    return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { tid: '9001', time: 1 } }) };
+  };
+  seedJson(dataDir, 'config.json', { enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9' } });
+  // 醒着才发公开说说：真机上这条由她的节奏状态维护，测试里直接给成醒着。
+  seedJson(dataDir, 'rhythm.json', { at: QZ_T0, state: 'awake', since: QZ_T0 });
+  for (const [name, body] of Object.entries(files)) {
+    if (name.includes('/')) mkdirSync(join(dataDir, name.split('/')[0]), { recursive: true });
+    writeFileSync(join(dataDir, name), typeof body === 'string' ? body : JSON.stringify(body));
+  }
+  const ctx = fakeCtx(ctxOpts);
+  const host = createHost(ctx, {
+    dataDir, now: () => QZ_T0, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl,
+  });
+  return { host, ctx, dataDir, sent };
+}
+
+test('空间：今天读过书、手里有日记，她就真发一条（这条路以前一次都没走到过）', async () => {
+  const { host, ctx, sent } = qzoneSetup({
+    files: {
+      'novel.json': {
+        bookName: '放开那个女巫', index: 406, title: '魔力障碍',
+        at: QZ_T0 - 2 * 3600e3, thought: '「黑火不是火」', lastNote: '她拿黑火试了一下',
+      },
+      'diary/2026-01-01.md': '昨天把书柜最下面一层擦干净了，翻出两张旧收据。',
+    },
+    ctxOpts: { reply: '今天读到一个地方，停了一下。' },
+  });
+
+  const r = await host.qzone.evaluate();
+  assert.equal(r.post, true, r.reason);
+  assert.equal(r.kind, 'daily');
+
+  const call = sent.find((s) => s.path.endsWith('/send_qzone_msg'));
+  assert.ok(call, '真的往网关发了 send_qzone_msg');
+  assert.match(call.body.content, /读到一个地方/);
+  assert.equal(call.body.ugc_right, 4, '默认好友可见');
+  assert.equal(host.qzone.state().lastTid, '9001');
+
+  // 素材是真的：书和日记都进了提示词，不是让她凭空编
+  const prompt = JSON.stringify(ctx.calls[0]);
+  assert.match(prompt, /放开那个女巫/);
+  assert.match(prompt, /擦干净/);
+});
+
+test('空间：今天什么都没发生就不发（没真事不硬凑）', async () => {
+  const { host, sent } = qzoneSetup();
+  const r = await host.qzone.evaluate();
+  assert.equal(r.post, false);
+  assert.match(r.reason, /没有值得发的事/);
+  assert.ok(!sent.some((s) => s.path.endsWith('/send_qzone_msg')));
+});
+
+test('空间：停机 40 小时回来她会发「不在」——旧代码把她永久设成看过了', async () => {
+  const { host } = qzoneSetup({
+    files: {
+      // 上一次判定留下的状态：旧版只有一个永久的 absenceSeen，新版按开机时间记一次。
+      'qzone.json': { absenceSeen: true, absenceSeenAt: QZ_T0 - 72 * 3600e3, lastRelation: {} },
+      'alive.json': { at: QZ_T0 - 40 * 3600e3 }, // 上一次心跳在 40 小时前
+    },
+    ctxOpts: { reply: '我又回来了，隔得有点久，先说一声。' },
+  });
+  const r = await host.qzone.evaluate();
+  assert.equal(r.post, true, r.reason);
+  assert.equal(r.kind, 'absence');
+});
+

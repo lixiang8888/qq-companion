@@ -3552,6 +3552,30 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   }
 
   /**
+   * 今天真做过的事（读书/打游戏/看 B 站）+ 最近一篇日记。
+   * 只从有记录的动作里取；一件都没有就返回空——没有真事，不该硬凑一条说说。
+   * 用 24 小时的 TTL 取游戏/B 站那两条：默认 TTL 是「她最近在做什么」的口径，太短。
+   */
+  function dailyMaterial(t) {
+    const today = dayKeyOf(t);
+    const facts = [];
+    const ns = novelStore.load();
+    if (Number(ns?.at) && dayKeyOf(Number(ns.at)) === today) {
+      const line = novelLine(ns, t);
+      if (line) facts.push(line);
+    }
+    const gl = gameRecordLine(readGameState(), t, { ttl: 86400e3 });
+    if (gl?.text && dayKeyOf(gl.at) === today) facts.push(gl.text);
+    const bl = biliRecordLine(readBiliState(), t, { ttl: 86400e3 });
+    if (bl?.text && dayKeyOf(bl.at) === today) facts.push(bl.text);
+    const diary = readDiaries(dataDir, { limit: 1 })[0];
+    // 只认今天/昨天的日记：更早的是旧账，拿来当「这两天真做过的事」就是编。
+    const near = diary && (diary.date === today || diary.date === dayKeyOf(t - 86400e3)) ? diary : null;
+    const diaryLine = near ? String(near.text || '').replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+    return { facts: facts.slice(0, 4), diary: diaryLine, has: facts.length > 0 || Boolean(diaryLine) };
+  }
+
+  /**
    * 该不该发一条说说。取数 → 纯函数判定 → 让她写 → 发出去。
    * 判定规则在 qzone-post.js，这里只管真实数据从哪来、以及落盘。
    */
@@ -3592,13 +3616,19 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
 
     // 不在：只在开机后一小时内算一次，否则每次心跳都会重报同一段虚空。
     const offMs = aliveBefore ? Math.max(0, bootAt - aliveBefore) : 0;
-    if (!qz.absenceSeen && offMs > 0 && t - bootAt < 3600e3) events.push({ kind: 'absence', magnitude: offMs });
+    // 每次开机各算一次。旧代码把 absenceSeen 永久写成 true，于是她首次判定之后
+    // 停机多久都不再算「不在」——那条信号等于从来没生效过。
+    if (Number(qz.absenceSeenAt) !== bootAt && offMs > 0 && t - bootAt < 3600e3) events.push({ kind: 'absence', magnitude: offMs });
+
+    // 今天真做过事/手里有日记：普通的一天也值得说一句。一天一条由 PER_DAY 兜着。
+    const daily = dailyMaterial(t);
+    if (daily.has) events.push({ kind: 'daily', magnitude: 1 });
 
     if (force) events.push({ kind: 'mood', magnitude: 1 }); // 面板上的「测一下」：走同一条判定链，只补一个信号
 
     const verdict = decidePost(qz, events, t);
     // 不管发不发，基线都要往前推，否则同一段变化会被反复算成「新事件」。
-    const base = { ...qz, lastRelation: { ...(st.relation || {}) }, lastSnapAt, absenceSeen: true };
+    const base = { ...qz, lastRelation: { ...(st.relation || {}) }, lastSnapAt, absenceSeenAt: bootAt };
     if (!verdict.post) { qzoneStore.save({ ...base, lastDecision: { at: t, reason: verdict.reason } }); return verdict; }
 
     let parsed;
@@ -3606,7 +3636,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const doing = advance(lifeStore.load(), t).doing;
       const text = await complete({
         system: `${personaCore()}\n\n你要发一条公开的说说。`,
-        messages: [{ role: 'user', text: composePostPrompt({ kind: verdict.kind, doing }) }],
+        messages: [{ role: 'user', text: composePostPrompt({ kind: verdict.kind, doing, facts: daily.facts, diary: daily.diary }) }],
         maxTokens: 300,
       });
       parsed = parsePostReply(text);
@@ -3627,7 +3657,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         lastText: parsed.text,
         lastDecision: { at: t, reason: `${verdict.reason} → 已发出` },
       });
-      log(`空间：发出去了（${verdict.kind}）tid=${tid}`);
+      log.info?.(`空间：发出去了（${verdict.kind}）tid=${tid}`);
       return { ...verdict, post: true, tid, text: parsed.text };
     } catch (e) {
       log.warn?.(`发说说失败：${e.message}`);
@@ -3706,7 +3736,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       lastCommentAt: t,
       seenComments: { ...(qzoneStore.load().seenComments || {}), [tid]: handled.slice(-200) },
     });
-    if (replied) log(`空间：回了 ${replied} 条评论`);
+    if (replied) log.info?.(`空间：回了 ${replied} 条评论`);
     return { checked: d.comments.length, replied };
   }
 

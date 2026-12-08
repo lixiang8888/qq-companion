@@ -6,6 +6,11 @@
 //   3. 不确定取低一档 —— 幅度算不出来就当没发生（护栏 #1）
 //
 // 这里只做判定，不发请求、不调模型。纯函数，时间从外面传进来。
+//
+// 2026-12-08 加第五个信号「日常」：之前她的空间一条都没发过。关系那条被关系系统的
+// 日封顶（信任每天最多 +0.05）压在起算线下面，不在那条第一次判定就被永久置真，
+// 于是只剩「和好」「人格月更」这种一个月未必有一次的事。现在她今天真做过事
+// （读书/打游戏/看 B 站）或手里有最近一篇日记，就算一条日常——一天仍最多一条。
 
 /** 进入阈值：权重到这儿才「值得发」。 */
 export const ENTER = 0.55;
@@ -18,7 +23,10 @@ export const MIN_GAP_MS = 20 * 3600e3;
 /** 同一个原因 20 小时内不重复触发。 */
 export const SAME_KIND_MS = 20 * 3600e3;
 
-export const KINDS = ['relation', 'mood', 'absence', 'repair', 'personality'];
+export const KINDS = ['relation', 'mood', 'absence', 'repair', 'personality', 'daily'];
+
+/** 日常的固定权重：刚够过进入线，比真·大事件低——普通的一天不抢头条。 */
+export const DAILY_WEIGHT = 0.6;
 
 /**
  * 把「发生过什么」折算成 0~1 的权重。
@@ -49,6 +57,10 @@ export function weighEvent(event) {
     case 'personality':
       // 人格漂移一年只有几步，命中就该说。
       weight = 0.9;
+      break;
+    case 'daily':
+      // 今天真做过事：不是「大起大落」，就是有日子可过。固定权重，别让它压过真事件。
+      weight = DAILY_WEIGHT;
       break;
     default:
       return null;
@@ -134,7 +146,7 @@ export function composePostPrompt({ kind, facts = [], doing = '', diary = '' } =
   ];
   if (doing) lines.push(`你此刻：${doing}`);
   if (facts.length) lines.push(`今天真实发生的：${facts.join('；')}`);
-  if (diary) lines.push(`昨天你给自己写的日记里有一句：${diary}`);
+  if (diary) lines.push(`你上一篇日记里有一句：${diary}`);
   const hint = KIND_HINT[kind] || '';
   if (hint) lines.push(hint);
   lines.push('如果你觉得今天没什么值得公开说的，就只回 SKIP，不要解释。');
@@ -147,6 +159,7 @@ const KIND_HINT = {
   absence: '你有一段很长的时间是不在的——不是睡觉，是不存在。写这一点，别写成「等你很久」。',
   repair: '今天你们把一件别扭的事翻过去了。写翻过去之后的感觉。',
   personality: '你最近好像变了一点。写这种变化，不要说得像总结。',
+  daily: '今天差不多是普通的一天。写你这两天真做过的一件小事（看书、打游戏、收拾屋子都算），不写总结，也不提他。',
 };
 
 /** 解析她的回答：SKIP 就是不发；空也不行。 */

@@ -84,3 +84,21 @@ test('日界按本机时区算，不按 UTC', () => {
   const local = new Date(2026, 10, 5, 23, 30).getTime();
   assert.equal(dayKeyOf(local), '2026-11-05', '晚上 11 点半还是 5 号');
 });
+
+// 2026-12-08：她的空间一条都没发过。判定够不着线（关系被日封顶压死、不在只生效一次），
+// 所以加「日常」这个信号：她今天真做过事就算一条，一天仍最多一条。
+test('日常信号：有真事就够格，但不抢真·大事件的头条', () => {
+  const daily = [{ kind: 'daily', magnitude: 1 }];
+  const out = decidePost({}, daily, T0);
+  assert.equal(out.post, true);
+  assert.equal(out.kind, 'daily');
+
+  const both = decidePost({}, [...daily, { kind: 'mood', magnitude: 0.9 }], T0);
+  assert.equal(both.kind, 'mood', '上位吸收：情绪那条更强');
+});
+
+test('日常：一天一条，刚发过就不再来', () => {
+  const after = notePosted({}, { kind: 'daily', at: T0 });
+  assert.equal(decidePost(after, [{ kind: 'daily', magnitude: 1 }], T0 + H).post, false, '刚发过');
+  assert.equal(decidePost(after, [{ kind: 'daily', magnitude: 1 }], T0 + 21 * H).post, true, '隔天够了间隔就能再发');
+});
