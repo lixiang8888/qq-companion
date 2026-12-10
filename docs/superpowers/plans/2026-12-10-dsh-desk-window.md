@@ -228,10 +228,10 @@ test('桌面窗：她的话只回桌面，QQ 一条都不发', async () => {
   assert.equal(hist.canChat, true);
   assert.ok(hist.messages.some((m) => m.role === 'user' && m.texts[0] === '在吗'));
   assert.ok(hist.messages.some((m) => m.role === 'assistant' && m.texts.includes('在呢')));
+});
 ```
 
 （这一轮提示词里的「入口」一行属于 Task 3，这里不断言。）
-```
 
 Test B：
 
