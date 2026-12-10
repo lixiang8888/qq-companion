@@ -3429,3 +3429,83 @@ test('空间：停机 40 小时回来她会发「不在」——旧代码把她�
   assert.equal(r.kind, 'absence');
 });
 
+// ---- 2026-12-10：桌面小窗（DSH 里的第二条通道） ----
+function deskReq({ body = {}, headers = {}, method = 'POST', url = '/qq-companion/api/desk/say' } = {}) {
+  const raw = JSON.stringify(body);
+  const req = {
+    method, url,
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', ...headers },
+    on(event, fn) {
+      if (event === 'data') fn(Buffer.from(raw));
+      if (event === 'end') fn();
+      return req;
+    },
+    destroy() {},
+  };
+  let out = '';
+  const res = { setHeader() {}, end: (s) => { out = typeof s === 'string' ? s : String(s ?? ''); } };
+  return { req, res, read: () => (out ? JSON.parse(out) : null) };
+}
+
+async function deskCall(route, opts) {
+  const { req, res, read } = deskReq(opts);
+  await route.handler(req, res);
+  return read();
+}
+
+const deskRoute = (ctx, name) => ctx.routes.find((r) => r.path.endsWith(`/desk/${name}`));
+
+test('桌面窗：她的话只回桌面，QQ 一条都不发', async () => {
+  const { ctx, sent } = talkSetup({ replies: ['嗯\n在呢'] });
+  const out = await deskCall(deskRoute(ctx, 'say'), { body: { text: '在吗' } });
+  assert.equal(out.ok, true, out.message);
+  assert.deepEqual(out.parts, ['嗯', '在呢']);
+  assert.equal(sent.length, 0, 'OneBot 一次都没碰');
+
+  const hist = await deskCall(deskRoute(ctx, 'history'), { method: 'GET', url: '/qq-companion/api/desk/history?limit=10' });
+  assert.equal(hist.ok, true);
+  assert.equal(hist.canChat, true);
+  assert.ok(hist.messages.some((m) => m.role === 'user' && m.texts[0] === '在吗'));
+  assert.ok(hist.messages.some((m) => m.role === 'assistant' && m.texts.includes('在呢')));
+});
+
+test('桌面窗：跨站、非 JSON、空消息、没认主都拒绝，且不产生回合', async () => {
+  const { ctx } = talkSetup({ replies: ['嗯'] });
+  const route = deskRoute(ctx, 'say');
+  assert.equal((await deskCall(route, { body: { text: '在吗' }, headers: { 'sec-fetch-site': 'cross-site' } })).ok, false);
+  assert.equal((await deskCall(route, { body: { text: '在吗' }, headers: { 'content-type': 'text/plain' } })).ok, false);
+  assert.equal((await deskCall(route, { body: { text: '   ' } })).ok, false);
+  assert.equal(ctx.calls.length, 0, '被拒的请求不该叫模型');
+
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-desk-noowner-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ enabled: true, onebot: { httpUrl: 'http://127.0.0.1:9' } }));
+  const ctx2 = fakeCtx();
+  createHost(ctx2, { dataDir, now: () => 0, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0 });
+  const out = await deskCall(deskRoute(ctx2, 'say'), { body: { text: '在吗' } });
+  assert.equal(out.ok, false);
+  assert.match(out.message, /认主/);
+  assert.equal(ctx2.calls.length, 0);
+});
+
+test('桌面窗：她选不回也能收尾（ok + silent）', async () => {
+  const { ctx } = talkSetup({ replies: ['[不回]'] });
+  const out = await deskCall(deskRoute(ctx, 'say'), { body: { text: '在吗' } });
+  assert.equal(out.ok, true, out.message);
+  assert.deepEqual(out.parts, []);
+  assert.equal(out.silent, true);
+});
+
+test('桌面窗：连发两条被串成两轮，不并发', async () => {
+  const { ctx, host } = talkSetup({ replies: ['一', '二'] });
+  const route = deskRoute(ctx, 'say');
+  const [a, b] = await Promise.all([
+    deskCall(route, { body: { text: '第一句' } }),
+    deskCall(route, { body: { text: '第二句' } }),
+  ]);
+  assert.deepEqual(a.parts, ['一']);
+  assert.deepEqual(b.parts, ['二']);
+  const hist = await deskCall(deskRoute(ctx, 'history'), { method: 'GET', url: '/qq-companion/api/desk/history?limit=10' });
+  const users = hist.messages.filter((m) => m.role === 'user').map((m) => m.texts[0]);
+  assert.deepEqual(users, ['第一句', '第二句']);
+});
+

@@ -53,6 +53,7 @@ import { STUCK_LINE, looksStuck, situationText, situationsFor, systemPersona } f
 import { composeLayers, decideTurnLine } from './context-layers.js';
 import { HOUR, MINUTE, assemble, blk } from './fresh.js';
 import { createLock } from './lock.js';
+import { deskBatch, historyOf } from './desk.js';
 import { renderPanel } from './panel.js';
 import { rollbackTraits } from './affect/personality.js';
 import { replyPlan } from './affect/behavior.js';
@@ -3360,6 +3361,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 他明确要一段长的：「讲讲这个」不该被「默认一句 1~10 字」拆到只剩两句。
     const long = situationsFor(msg.text, { at: now() }).includes('long');
     const plan = replyPlan(companion.snapshot(), { baseDelayMs: config.session?.replyDelayMs ?? 800, room: long ? 2 : 0 });
+    // 桌面回合没有 QQ 的气口：停顿由窗口自己分条，别让窗口干等十几秒。
+    const pace = batch.replyTo ? 0 : plan.delayMs;
     // 她可能留了 [表情:xx] / [不回] / [晚点回:20]：标记不能发给他，拆句之前就得剔掉。
     const act = parseActions(r.reply);
     const hisClip = String(msg.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -3410,14 +3413,16 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 下一轮直接说「第 2 条没发出去」——只说「刚才有没发出去的」，她不知道是哪句。
     const failures = [];
     let saidCount = 0;
+    // 送达是可换的：QQ 走 OneBot，桌面窗只是把句子攒起来回给窗口。
+    const deliver = (part) => (batch.replyTo ? Promise.resolve(batch.replyTo.text(part)) : sendText(onebot, msg, part));
     const deliverPart = async (part) => {
       saidCount += 1;
       const idx = saidCount;
-      try { await sleep(plan.delayMs); await sendText(onebot, msg, part); sent += 1; return; }
+      try { await sleep(pace); await deliver(part); sent += 1; return; }
       catch (e) {
         // 发失败不能吞掉这一句，更不能吞掉后面几句：宁可重试一次、慢两秒。
         log.warn?.(`发言失败：${e.message}，重试一次`);
-        try { await sleep(plan.delayMs * 2); await sendText(onebot, msg, part); sent += 1; }
+        try { await sleep(pace * 2); await deliver(part); sent += 1; }
         catch (e2) { log.warn?.(`这一句没发出去：${e2.message}`); failures.push(idx); }
       }
     };
@@ -3425,7 +3430,10 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 说出口的话要付体力（她不是永动机）：一轮只扣一次，按总字数算；没发出去的不算。
     if (sent > 0) companion.noteSpoke(act.text);
     // 表情另起一条：OneBot 的 image 段不能和文字合并成一个气泡。
-    const sticker = act.stickers.length ? await sendSticker(msg, act.stickers[0]) : null;
+    // 桌面窗不收图：把「她想发哪张」原样告诉窗口，由窗口自己决定怎么表示。
+    const sticker = act.stickers.length
+      ? (batch.replyTo ? (batch.replyTo.sticker(act.stickers[0]), act.stickers[0]) : await sendSticker(msg, act.stickers[0]))
+      : null;
 
     // 她说的话要落回状态（2026-11-25）：去睡了就真的去睡；答应过的事有账；
     // 说出口的「没说完的事」要销账——说过一次就不再提。
@@ -3483,7 +3491,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     let cur = act;
     let continued = 0;
     for (; cur.cont && cur.text && continued < maxContinue; continued += 1) {
-      await sleep(plan.delayMs);
+      await sleep(pace);
       if (interrupted()) break;
       let raw = '';
       try { raw = await session.continue(continueNote(failures)); }
@@ -3512,7 +3520,10 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       }
       if (next.text) companion.noteSpoke(next.text);
       if (next.stickers.length) {
-        try { await sendSticker(msg, next.stickers[0]); } catch (e) { log.warn?.(`接着讲的表情没发出去：${e.message}`); }
+        try {
+          if (batch.replyTo) batch.replyTo.sticker(next.stickers[0]);
+          else await sendSticker(msg, next.stickers[0]);
+        } catch (e) { log.warn?.(`接着讲的表情没发出去：${e.message}`); }
       }
       cur = next;
     }
@@ -3928,6 +3939,54 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         },
       };
     };
+
+    const DESK_BODY_MAX = 8 * 1024;
+    const readDeskBody = (req) => new Promise((resolve, reject) => {
+      // 写路由的两道闸：跨站在外面挡，格式和大小在这里挡。
+      if (String(req?.method || 'GET').toUpperCase() !== 'POST') return reject(new Error('只接受 POST'));
+      if (!/^application\/json/i.test(String(req?.headers?.['content-type'] || ''))) return reject(new Error('只接受 JSON'));
+      let size = 0;
+      const chunks = [];
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > DESK_BODY_MAX) { req.destroy?.(); reject(new Error('太长')); return; }
+        chunks.push(c);
+      });
+      req.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+        catch { reject(new Error('JSON 解析失败')); }
+      });
+      req.on('error', () => reject(new Error('读请求失败')));
+    });
+
+    /** 一个桌面回合：和 QQ 走同一个 enqueue、同一个 processBatch，只是送达换成攒起来返回。 */
+    async function deskTurn(text) {
+      const parts = [];
+      let sticker = null;
+      const replyTo = { text: (p) => { parts.push(p); }, sticker: (id) => { sticker = sticker || id; } };
+      const batch = deskBatch({ text, ownerQQ: config.ownerQQ, at: now(), inboundSeq: (inboundSeq += 1) });
+      let r;
+      try { r = await enqueue(() => processBatch({ ...batch, replyTo })); }
+      catch (e) { return { ok: false, message: `她说不出话：${e.message}` }; }
+      if (r?.ignored) return { ok: false, message: `这一轮没接上（${r.ignored}）` };
+      return { ok: true, parts, sticker, silent: Boolean(r?.silent), at: now() };
+    }
+
+    route('/desk/say', async (req) => {
+      if (!sameSiteOnly(req)) return { ok: false, message: '跨站请求被拒绝：桌面窗只接受本页发来的消息' };
+      if (!config.ownerQQ) return { ok: false, message: '还没认主：先在面板里配好 ownerQQ' };
+      const body = await readDeskBody(req); // 抛错由 route() 统一包成 { ok:false, message }
+      const text = String(body?.text ?? '').trim();
+      if (!text) return { ok: false, message: '空消息' };
+      return deskTurn(text);
+    });
+
+    route('/desk/history', async (req) => {
+      if (!sameSiteOnly(req)) return { ok: false, message: '跨站请求被拒绝：桌面窗只接受本页发来的消息' };
+      const q = new URL(req?.url || '/', 'http://x').searchParams;
+      const limit = Math.max(1, Math.min(200, Number(q.get('limit')) || 40));
+      return { ok: true, canChat: Boolean(config.ownerQQ), messages: historyOf(session.snapshot().history, limit) };
+    });
 
     route('/state', snapshot);
 
