@@ -2989,7 +2989,7 @@ test('表情：发出去过没有要留一笔——「没想发」和「想发�
   assert.match(JSON.stringify(img.body), /p\.qpic\.cn/, '用收藏的 url，不落到本地');
 });
 
-test('现实边界：她知道自己只在聊天框里，房间是固定的那一间', async () => {
+test('现实边界：她知道你们只在两处见面，房间是固定的那一间', async () => {
   const { ctx, host, say } = talkSetup({ reply: '嗯' });
   await host.life.refresh();
   // 她定「现在干什么」时看到的是真有的房间，不是空白让她自由发挥。
@@ -3519,4 +3519,19 @@ test('桌面窗：这一轮告诉她是从小窗来的；QQ 来的不说', async
   ctx.calls.length = 0;
   await deskCall(deskRoute(ctx, 'say'), { body: { text: '桌面一句' } });
   assert.match(JSON.stringify(ctx.calls[0]), /电脑上 DSH 的桌面小窗/, '桌面回合告诉她入口');
+});
+
+test('桌面窗：三千字中文照收（不被字节闸掐断）', async () => {
+  const { ctx } = talkSetup({ replies: ['嗯'] });
+  const out = await deskCall(deskRoute(ctx, 'say'), { body: { text: '汉'.repeat(3000) } });
+  assert.equal(out.ok, true, out.message);
+  assert.equal(ctx.calls.length, 1, '这一轮真的叫了模型');
+});
+
+test('桌面窗：超 16 KiB 拒绝但返回 {ok:false}，不是断连', async () => {
+  const { ctx } = talkSetup({ replies: ['嗯'] });
+  const out = await deskCall(deskRoute(ctx, 'say'), { body: { text: '汉'.repeat(6000) } });
+  assert.equal(out.ok, false);
+  assert.match(out.message, /太长/);
+  assert.equal(ctx.calls.length, 0, '被拒的请求不叫模型');
 });

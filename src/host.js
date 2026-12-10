@@ -3942,19 +3942,24 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       };
     };
 
-    const DESK_BODY_MAX = 8 * 1024;
+    // 字节闸只是抗暴力，不是长度口径：真正的截断在 deskBatch 里按 4000 字符算
+    // （4000 汉字 × 3 B + JSON 外壳 ≈ 12 KB，留 4 KB 余量到 16 KiB）。
+    const DESK_BODY_MAX = 16 * 1024;
     const readDeskBody = (req) => new Promise((resolve, reject) => {
       // 写路由的两道闸：跨站在外面挡，格式和大小在这里挡。
       if (String(req?.method || 'GET').toUpperCase() !== 'POST') return reject(new Error('只接受 POST'));
       if (!/^application\/json/i.test(String(req?.headers?.['content-type'] || ''))) return reject(new Error('只接受 JSON'));
       let size = 0;
+      let tooBig = false;
       const chunks = [];
       req.on('data', (c) => {
         size += c.length;
-        if (size > DESK_BODY_MAX) { req.destroy?.(); reject(new Error('太长')); return; }
+        // 超限不 destroy（那会让客户端收到 ECONNRESET、看不到原因），读完再回 { ok:false }。
+        if (size > DESK_BODY_MAX) { tooBig = true; return; }
         chunks.push(c);
       });
       req.on('end', () => {
+        if (tooBig) return reject(new Error('太长'));
         try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
         catch { reject(new Error('JSON 解析失败')); }
       });
