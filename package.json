@@ -6,11 +6,13 @@
   "description": "DSH 插件：QQ 私聊陪伴体（情绪/关系/人格四层 + 会遗忘的记忆卡）",
   "exports": {
     ".": "./src/host.js",
+    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "src",
+    "client.js",
     "assets",
     "cordis.patch.yml",
     "locale/*.json",
@@ -24,6 +26,10 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
     }
   },
   "engines": {
