@@ -2998,7 +2998,9 @@ test('现实边界：她知道自己只在聊天框里，房间是固定的那�
   ctx.calls.length = 0;
   await say('你房间什么样的');
   const sys = systemOf(ctx.calls[0]);
-  assert.match(sys, /只在 QQ 聊天框里见面/, '现实边界要每轮都在');
+  assert.match(sys, /你们见面只有两处/, '现实边界要每轮都在');
+  assert.match(sys, /DSH 里的那个小窗/, '她现在知道桌面窗这个入口');
+  assert.match(sys, /除了这两处没有别的通道/, '别的地方还是不许编');
   assert.match(sys, /窗台（一盆绿萝）/, '房间固定，不再每次现编一间');
   assert.match(sys, /括号里的动作和画面/, '他括号里的动作不是真的发生在她身上');
 });
@@ -3509,3 +3511,12 @@ test('桌面窗：连发两条被串成两轮，不并发', async () => {
   assert.deepEqual(users, ['第一句', '第二句']);
 });
 
+test('桌面窗：这一轮告诉她是从小窗来的；QQ 来的不说', async () => {
+  const { ctx, say } = talkSetup({ replies: ['嗯', '嗯'] });
+  await say('QQ 一句');
+  assert.doesNotMatch(JSON.stringify(ctx.calls[0]), /桌面小窗/, 'QQ 回合不提小窗');
+
+  ctx.calls.length = 0;
+  await deskCall(deskRoute(ctx, 'say'), { body: { text: '桌面一句' } });
+  assert.match(JSON.stringify(ctx.calls[0]), /电脑上 DSH 的桌面小窗/, '桌面回合告诉她入口');
+});

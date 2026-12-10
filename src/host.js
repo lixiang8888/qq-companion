@@ -1052,6 +1052,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       blk('recall', recallLines, t),
       // 上一轮有没发到他那儿的：她历史里有，他没见过。过半小时就不用提了。
       blk('delivery', deliveryNote, deliveryAt || t, 30 * MINUTE),
+      // 她这一轮从哪来：桌面回合要说出「电脑上的小窗」，QQ 回合默认不提。
+      blk('channel', msg?.channel === 'desk' ? '【他现在的入口】他这会儿是从电脑上 DSH 的桌面小窗里跟你说话，不是在 QQ 里。' : '', t, 5 * MINUTE),
       // 他隔了很久才回：真事实，只活这一轮。她可以提，也可以不提——但不能像没等过。
       blk('hung', hungLine, t, 30 * MINUTE),
       // 她看到过的图：单独一块，不占记忆卡的预算。at 用此刻——这一块是"刚想起来"，
