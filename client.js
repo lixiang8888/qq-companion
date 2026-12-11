@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
         failed: '没发出去',
         send: '发送',
         close: '关闭',
+        pick: '换头像',
+        avatarFail: '换头像失败了',
       },
       en: {
         title: 'Xiaofeiyu',
@@ -33,6 +35,8 @@ window.__ModuleLoader__.load({
         failed: 'Not delivered',
         send: 'Send',
         close: 'Close',
+        pick: 'Change avatar',
+        avatarFail: 'Could not change avatar',
       },
     };
 
@@ -66,6 +70,12 @@ window.__ModuleLoader__.load({
     const headerStyle = {
       flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: 8,
       padding: '10px 12px', borderBottom: '1px solid ' + C.borderL1,
+    };
+    // 卡片头那颗头像本身就是按钮：点它选图换头像（没头像时是「小」字占位）。
+    const avatarBtnStyle = {
+      flex: '0 0 auto', width: 24, height: 24, padding: 0, border: 'none', borderRadius: '50%',
+      background: C.layer2, color: C.muted, cursor: 'pointer', overflow: 'hidden',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', font: 'inherit', fontSize: 12,
     };
     const closeStyle = {
       background: 'transparent', border: 'none', color: C.muted, cursor: 'pointer',
@@ -158,8 +168,9 @@ window.__ModuleLoader__.load({
       const [pending, setPending] = useState(false);
       const [notice, setNotice] = useState('');
       const [canChat, setCanChat] = useState(false);
-      const [avatar, setAvatar] = useState(false);
+      const [avatarSrc, setAvatarSrc] = useState('');
       const listRef = useRef(null);
+      const fileRef = useRef(null);
       const timers = useRef([]);
       const alive = useRef(true);
 
@@ -179,11 +190,11 @@ window.__ModuleLoader__.load({
         return () => { alive.current = false; stopTimers(); };
       }, []);
 
-      // 探一下头像：有图（数据目录里的 avatar.*）就换成圆形头像，没有就保持文字；404 不算错。
+      // 探一下头像：有图（数据目录里的 avatar.*）就显示，没有就退回「小肥鱼」/「小」；404 不算错。
       useEffect(() => {
         const probe = new Image();
-        probe.onload = () => setAvatar(true);
-        probe.onerror = () => setAvatar(false);
+        probe.onload = () => setAvatarSrc(AVATAR);
+        probe.onerror = () => setAvatarSrc('');
         probe.src = AVATAR;
         return () => { probe.onload = null; probe.onerror = null; };
       }, []);
@@ -266,13 +277,47 @@ window.__ModuleLoader__.load({
         if (out.silent) later(at, () => push({ role: 'system', system: t('silent') }));
       };
 
+      // 换头像：选一张图原样 POST 过去，Host 裁成 256×256 存盘；回来换个带时间戳的 src，免得吃旧缓存。
+      const upload = async (file) => {
+        let out = null;
+        try {
+          const res = await fetch(AVATAR + '/set', {
+            method: 'POST',
+            headers: { 'content-type': file.type || 'application/octet-stream' },
+            body: file,
+          });
+          out = await res.json();
+        } catch { out = null; }
+        if (!alive.current) return;
+        if (!out || !out.ok) {
+          push({ role: 'system', system: String((out && out.message) || t('avatarFail')) });
+          return;
+        }
+        setAvatarSrc(AVATAR + '?t=' + (out.at || Date.now()));
+      };
+      const pick = (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (file) void upload(file);
+      };
+
       const disabled = pending || !canChat;
       const blocked = disabled || !draft.trim();
 
       return h('div', { style: { position: 'fixed', inset: 0, zIndex: 60, pointerEvents: 'none' } },
         open ? h('div', { style: cardStyle },
           h('div', { style: headerStyle },
-            avatar ? h('img', { src: AVATAR, alt: '', style: avatarStyle(24) }) : null,
+            h('input', {
+              type: 'file', accept: 'image/*', ref: fileRef, onChange: pick,
+              style: { display: 'none' }, 'aria-hidden': 'true', tabIndex: -1,
+            }),
+            h('button', {
+              type: 'button', title: t('pick'), 'aria-label': t('pick'),
+              onClick: () => { if (fileRef.current) fileRef.current.click(); },
+              style: avatarBtnStyle,
+            }, avatarSrc
+              ? h('img', { src: avatarSrc, alt: '', style: avatarStyle(24) })
+              : h('span', null, t('title').slice(0, 1))),
             h('span', { style: { fontWeight: 600 } }, t('title')),
             h('span', { style: { width: 8, height: 8, borderRadius: '50%', background: C.ok, display: 'inline-block' } }),
             h('span', { style: { flex: '1 1 auto' } }),
@@ -311,7 +356,7 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button', title: t('title'), 'aria-label': t('title'),
           onClick: () => setOpen((v) => !v), style: launcherStyle,
-        }, avatar ? h('img', { src: AVATAR, alt: '', style: avatarStyle(54) }) : t('title')),
+        }, avatarSrc ? h('img', { src: avatarSrc, alt: '', style: avatarStyle(54) }) : t('title')),
       );
     }
 

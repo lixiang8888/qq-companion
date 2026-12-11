@@ -4024,6 +4024,43 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       });
     });
 
+    // 换头像：桌面窗里点一下头像 → 选张图，原样 POST 过来。裁成 256×256 存盘，不用碰文件夹。
+    // 不认 content-type，认字节（sniffMime）；超 16MB 读完再回 { ok:false }，不 destroy。
+    const AVATAR_MAX = 16 * 1024 * 1024;
+    const readAvatarBody = (req) => new Promise((resolve, reject) => {
+      if (String(req?.method || 'GET').toUpperCase() !== 'POST') return reject(new Error('只接受 POST'));
+      let size = 0;
+      let tooBig = false;
+      const chunks = [];
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > AVATAR_MAX) { tooBig = true; return; }
+        chunks.push(c);
+      });
+      req.on('end', () => {
+        if (tooBig) return reject(new Error('图太大了'));
+        resolve(Buffer.concat(chunks));
+      });
+      req.on('error', () => reject(new Error('读请求失败')));
+    });
+    route('/desk/avatar/set', async (req) => {
+      if (!sameSiteOnly(req)) return { ok: false, message: '跨站请求被拒绝：桌面窗只接受本页发来的消息' };
+      const bytes = await readAvatarBody(req);
+      if (!sniffMime(bytes)) return { ok: false, message: '这不是图片' };
+      let png = bytes;
+      try {
+        const sharp = (await import('sharp')).default;
+        png = await sharp(bytes, { pages: 1 }).resize({ width: 256, height: 256, fit: 'cover' }).png().toBuffer();
+      } catch { /* 没有 sharp 就存原图：≤16MB，取的时候按内容判 MIME */ }
+      // 只留一张：写成 avatar.png，清掉旧格式，免得换个扩展名后读到上回的图。
+      for (const name of AVATAR_NAMES) {
+        if (name === 'avatar.png') continue;
+        try { unlinkSync(join(dataDir, name)); } catch { /* 本来就没有 */ }
+      }
+      writeFileSync(join(dataDir, 'avatar.png'), png);
+      return { ok: true, at: now() };
+    });
+
     route('/state', snapshot);
 
     route('/panel', async (req) => {

@@ -3553,3 +3553,31 @@ test('桌面窗头像：数据目录里有 avatar.png 就发图；没有 404、�
   assert.match(hit.headers.get('cache-control') || '', /no-cache/, '换图刷新就生效');
   assert.deepEqual(Buffer.from(await hit.arrayBuffer()), png);
 });
+
+test('桌面窗头像：窗里点一下选图就能换（POST 原始字节，存成小图）', async () => {
+  const { ctx, dataDir } = talkSetup({ replies: ['嗯'] });
+  const set = ctx.routes.find((r) => r.path.endsWith('/desk/avatar/set'));
+  assert.ok(set, '注册了换头像的 POST');
+  const post = async (bytes, headers = {}) => {
+    let out = '';
+    const req = {
+      method: 'POST', headers: { 'content-type': 'image/png', 'sec-fetch-site': 'same-origin', ...headers },
+      on(e, fn) { if (e === 'data') fn(Buffer.from(bytes)); if (e === 'end') fn(); return req; },
+    };
+    await set.handler(req, { setHeader() {}, end: (s) => { out = s; } });
+    return JSON.parse(out);
+  };
+
+  assert.equal((await post(Buffer.from('不是图'), { 'sec-fetch-site': 'cross-site' })).ok, false, '跨站挡掉');
+  assert.equal((await post(Buffer.from('不是图'))).ok, false, '不认识的字节不收');
+
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const out = await post(png);
+  assert.equal(out.ok, true, out.message);
+  assert.ok(existsSync(join(dataDir, 'avatar.png')), '存进数据目录了');
+
+  const avatar = ctx.routes.find((r) => r.path.endsWith('/desk/avatar'));
+  const got = await avatar.resource(new Request('http://127.0.0.1:1/qq-companion/api/desk/avatar'));
+  assert.equal(got.status, 200, '换完立刻能取到');
+  assert.equal(got.headers.get('content-type'), 'image/png');
+});
