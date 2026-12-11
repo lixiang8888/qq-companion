@@ -3535,3 +3535,21 @@ test('桌面窗：超 16 KiB 拒绝但返回 {ok:false}，不是断连', async (
   assert.match(out.message, /太长/);
   assert.equal(ctx.calls.length, 0, '被拒的请求不叫模型');
 });
+
+test('桌面窗头像：数据目录里有 avatar.png 就发图；没有 404、别的网页引用不到', async () => {
+  const { ctx, dataDir } = talkSetup({ replies: ['嗯'] });
+  const route = ctx.routes.find((r) => r.path.endsWith('/desk/avatar'));
+  assert.ok(route, '注册了 /desk/avatar');
+  const get = (headers = {}) => route.resource(new Request('http://127.0.0.1:1/qq-companion/api/desk/avatar', { headers }));
+
+  assert.equal((await get()).status, 404, '没放图就是 404，前端退回文字气泡');
+  assert.equal((await get({ 'sec-fetch-site': 'cross-site' })).status, 403, '别的网页不能把她的头像挂上去');
+
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  writeFileSync(join(dataDir, 'avatar.png'), png);
+  const hit = await get();
+  assert.equal(hit.status, 200);
+  assert.equal(hit.headers.get('content-type'), 'image/png');
+  assert.match(hit.headers.get('cache-control') || '', /no-cache/, '换图刷新就生效');
+  assert.deepEqual(Buffer.from(await hit.arrayBuffer()), png);
+});

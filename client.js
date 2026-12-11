@@ -38,6 +38,9 @@ window.__ModuleLoader__.load({
 
     const API = '/qq-companion/api/desk';
     const STAGGER = 300;
+    // 头像不是必须的：数据目录里有 avatar.* 才显示，没有就还是「小肥鱼」三个字。
+    const AVATAR = API + '/avatar';
+    const avatarStyle = (size) => ({ width: size, height: size, borderRadius: '50%', objectFit: 'cover', display: 'block' });
 
     // 只用主题 token，深浅色跟随宿主；#fff 是需求指定的 user 气泡白字。
     const C = {
@@ -155,6 +158,7 @@ window.__ModuleLoader__.load({
       const [pending, setPending] = useState(false);
       const [notice, setNotice] = useState('');
       const [canChat, setCanChat] = useState(false);
+      const [avatar, setAvatar] = useState(false);
       const listRef = useRef(null);
       const timers = useRef([]);
       const alive = useRef(true);
@@ -173,6 +177,15 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         alive.current = true;
         return () => { alive.current = false; stopTimers(); };
+      }, []);
+
+      // 探一下头像：有图（数据目录里的 avatar.*）就换成圆形头像，没有就保持文字；404 不算错。
+      useEffect(() => {
+        const probe = new Image();
+        probe.onload = () => setAvatar(true);
+        probe.onerror = () => setAvatar(false);
+        probe.src = AVATAR;
+        return () => { probe.onload = null; probe.onerror = null; };
       }, []);
 
       // 打开就重新拉 history：关掉再打开也走这里，以 host 的会话日志为准。
@@ -259,6 +272,7 @@ window.__ModuleLoader__.load({
       return h('div', { style: { position: 'fixed', inset: 0, zIndex: 60, pointerEvents: 'none' } },
         open ? h('div', { style: cardStyle },
           h('div', { style: headerStyle },
+            avatar ? h('img', { src: AVATAR, alt: '', style: avatarStyle(24) }) : null,
             h('span', { style: { fontWeight: 600 } }, t('title')),
             h('span', { style: { width: 8, height: 8, borderRadius: '50%', background: C.ok, display: 'inline-block' } }),
             h('span', { style: { flex: '1 1 auto' } }),
@@ -297,7 +311,7 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button', title: t('title'), 'aria-label': t('title'),
           onClick: () => setOpen((v) => !v), style: launcherStyle,
-        }, t('title')),
+        }, avatar ? h('img', { src: AVATAR, alt: '', style: avatarStyle(54) }) : t('title')),
       );
     }
 

@@ -3874,6 +3874,13 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       },
     }), `qq-companion: 路由 ${path}`);
 
+    // 非 JSON 的 GET（图片）走 Web 标准 Request → Response，不套 route() 的 JSON 外壳。
+    const resource = (path, handler) => ctx.effect(() => webServer.register({
+      kind: 'exact',
+      path: PREFIX + path,
+      resource: handler,
+    }), `qq-companion: 资源 ${path}`);
+
     // 面板上的「体检」：回答最常见的问题——她为什么不回话。
     const health = () => {
       let providers = [];
@@ -3993,6 +4000,28 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const q = new URL(req?.url || '/', 'http://x').searchParams;
       const limit = Math.max(1, Math.min(200, Number(q.get('limit')) || 40));
       return { ok: true, canChat: Boolean(config.ownerQQ), messages: historyOf(session.snapshot().history, limit) };
+    });
+
+    // 桌面窗头像：数据目录里放一张 avatar.png（jpg/jpeg/webp/gif 也行）就显示，没放就 404、前端退回文字气泡。
+    // 图是用户自己的文件，不进公开 repo；换图只要覆盖文件再刷新页面，不用重启 DSH。
+    const AVATAR_NAMES = ['avatar.png', 'avatar.jpg', 'avatar.jpeg', 'avatar.webp', 'avatar.gif'];
+    const findAvatar = () => {
+      for (const name of AVATAR_NAMES) {
+        const file = join(dataDir, name);
+        try { if (statSync(file).isFile()) return file; } catch { /* 这个格式没有 */ }
+      }
+      return null;
+    };
+    resource('/desk/avatar', async (request) => {
+      const site = request?.headers?.get?.('sec-fetch-site');
+      if (site && site !== 'same-origin' && site !== 'none') return new Response(null, { status: 403 });
+      const file = findAvatar();
+      if (!file) return new Response(null, { status: 404 });
+      let bytes;
+      try { bytes = readFileSync(file); } catch { return new Response(null, { status: 404 }); }
+      return new Response(bytes, {
+        headers: { 'content-type': sniffMime(bytes) || mimeOf(file), 'cache-control': 'no-cache' },
+      });
     });
 
     route('/state', snapshot);
