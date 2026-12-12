@@ -3471,6 +3471,21 @@ test('桌面窗：她的话只回桌面，QQ 一条都不发', async () => {
   assert.ok(hist.messages.some((m) => m.role === 'assistant' && m.texts.includes('在呢')));
 });
 
+test('桌面窗：她想发表情时只把「哪张」告诉窗口，绝不往 QQ 发图', async () => {
+  const { ctx, dataDir, sent } = talkSetup({ replies: ['嗯\n[表情:无语]'] });
+  // 收藏里真有这张（带 url）：如果代码走错分支，就会真的发一张图到 QQ。
+  writeFileSync(join(dataDir, 'stickers.json'), JSON.stringify({
+    at: 0, items: [{ md5: 'm1', url: 'http://127.0.0.1:9/sticker.png', name: '无语' }],
+  }));
+  const out = await deskCall(deskRoute(ctx, 'say'), { body: { text: '在吗' } });
+  assert.equal(out.ok, true, out.message);
+  assert.deepEqual(out.parts, ['嗯']);
+  assert.equal(out.sticker, '无语', '窗口知道她想发哪张（显示成一行文字，不是图）');
+  assert.equal(sent.length, 0, 'OneBot 一次都没碰——表情包没发到 QQ');
+  const st = JSON.parse(readFileSync(join(dataDir, 'stickers.json'), 'utf8'));
+  assert.equal(st.last, undefined, '桌面回合也不记「没发出去」，不会污染 QQ 那边的提醒');
+});
+
 test('桌面窗：跨站、非 JSON、空消息、没认主都拒绝，且不产生回合', async () => {
   const { ctx } = talkSetup({ replies: ['嗯'] });
   const route = deskRoute(ctx, 'say');
