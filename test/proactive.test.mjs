@@ -277,6 +277,7 @@ test('主动开场：最近说过的事不再当由头，先说你们之间的�
 
   const plain = composePokePrompt({ clock: '13:00' });
   assert.match(plain, /能从他最近说过的事、你们约好的事说起/, '没有记录时也要有共同话题优先');
+  assert.match(plain, /先用半句说清「是谁、出了什么事」/, '从自己的书/游戏开头要先交代——他记不清那本书');
   assert.doesNotMatch(plain, /你最近主动跟他说过/, '没有记录就不加那一栏');
 });
 

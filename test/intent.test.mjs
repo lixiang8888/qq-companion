@@ -316,4 +316,6 @@ test('开口提示那几行带 id，她挑哪条都认得出', () => {
 test('读后感/局后感想那一行：要她带由头，别只写心里那半句', () => {
   assert.match(SHARE_PROMPT_LINE, /由头/);
   assert.match(SHARE_PROMPT_LINE, /\[想说:/);
+  // 2026-12-13：他记不清那本书，她写「罗兰把矿渣当珍宝」他接不住——要她先交代是谁/什么事。
+  assert.match(SHARE_PROMPT_LINE, /是谁、出了什么事/);
 });

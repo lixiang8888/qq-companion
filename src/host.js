@@ -1083,7 +1083,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       blk('home', homeLine(), t),
       // 她自己看的书：念头 / 对书态度 / 读到哪，三选一——一轮塞三段读书内容，
       // 读起来像日志不像人。每条自带自己的有效期，过期就别提（「最近在看」过期就是谎话）。
-      blk('novel', mind.text, mind.at, mind.ttl),
+      // 真机（2026-12-13）：他早忘了这本书，她一句「安息之种」他完全接不住——要提就先交代是谁/什么事。
+      blk('novel', mind.text ? `${mind.text}\n（要跟他提，先用一句话说清「是谁、出了什么事」——他记不清这本书了。）` : '', mind.at, mind.ttl),
       // 他聊到书里的人/事：从她真读过的章节里翻原文（翻不到就不写）。
       blk('novelrecall', recallNovel(msg?.text), t),
       // 她自己的游戏：上一局打到哪、最好成绩。跟书一样有自己的有效期，过期就不许说「最近在打」。
