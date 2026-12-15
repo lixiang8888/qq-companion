@@ -4313,7 +4313,18 @@ function idOf(value) {
 }
 
 function publicConfig(config) {
-  return { ...config, onebot: { ...config.onebot, token: config.onebot?.token ? '已设置' : '' } };
+  const out = {
+    ...config,
+    onebot: {
+      ...config.onebot,
+      token: config.onebot?.token ? '已设置' : '',
+      wsToken: config.onebot?.wsToken ? '已设置' : '',
+    },
+  };
+  if (config.search && typeof config.search === 'object') {
+    out.search = { ...config.search, key: config.search.key ? '已设置' : '' };
+  }
+  return out;
 }
 
 /**

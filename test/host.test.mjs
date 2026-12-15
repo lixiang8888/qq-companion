@@ -742,6 +742,27 @@ test('面板能改配置：表单保存后落盘，留空的 token 不被冲掉'
   assert.equal(restarted, 1, '连接参数变了应该重连');
 });
 
+test('配置接口脱敏：token、wsToken、search.key 都不回明文', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-host-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
+    ownerQQ: '42',
+    onebot: { wsUrl: 'ws://x', httpUrl: 'http://x', token: 'HTTP-SECRET', wsToken: 'WS-SECRET' },
+    search: { enabled: true, key: 'tvly-SEARCH-SECRET', maxPerDay: 5 },
+  }));
+  const ctx = fakeCtx();
+  createHost(ctx, { dataDir, now: () => 0, log: quiet, autoStart: false });
+  const route = ctx.routes.find((r) => r.path.endsWith('/config'));
+  let out = '';
+  await route.handler({ method: 'GET' }, { setHeader() {}, end: (s) => { out = s; } });
+  assert.ok(!out.includes('HTTP-SECRET'), 'HTTP token 不回明文');
+  assert.ok(!out.includes('WS-SECRET'), 'WS token 不回明文');
+  assert.ok(!out.includes('SEARCH-SECRET'), 'Tavily key 不回明文');
+  const cfg = JSON.parse(out).config;
+  assert.equal(cfg.onebot.token, '已设置');
+  assert.equal(cfg.onebot.wsToken, '已设置');
+  assert.equal(cfg.search.key, '已设置');
+});
+
 test('改配置也挡跨站：别的网站不能改她的主人', async () => {
   const { ctx, host } = setup();
   const route = ctx.routes.find((r) => r.path.endsWith('/config'));
