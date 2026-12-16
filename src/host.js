@@ -4230,8 +4230,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           req.on?.('end', () => {
             try {
               const body = JSON.parse(raw || '{}');
-              if (typeof body.text === 'string') writePersona(personaDir, body.name || config.persona, body.text);
-              if (body.name) saveConfig({ persona: body.name });
+              const name = personaNameOf(body.name || config.persona);
+              if (typeof body.text === 'string') writePersona(personaDir, name, body.text);
+              if (body.name) saveConfig({ persona: name });
               resolve({ ok: true, persona: personaText(personaDir, config.persona) });
             } catch (e) { resolve({ ok: false, message: e.message }); }
           });
@@ -4345,7 +4346,7 @@ export function configPatch(body = {}, urlencoded = false) {
     : body;
   const patch = {};
   if (src.ownerQQ !== undefined) patch.ownerQQ = String(src.ownerQQ).trim();
-  if (src.persona !== undefined && String(src.persona).trim()) patch.persona = String(src.persona).trim();
+  if (src.persona !== undefined && String(src.persona).trim()) patch.persona = personaNameOf(src.persona);
   if (src.screen && typeof src.screen === 'object') patch.screen = src.screen;
   const onebot = {};
   for (const key of ['wsUrl', 'httpUrl', 'token']) {
@@ -4369,13 +4370,22 @@ function ensurePersona(dir, log) {
 }
 
 function personaText(dir, name) {
-  try { return readFileSync(join(dir, `${name || '小鲸鱼'}.md`), 'utf8'); }
+  try { return readFileSync(join(dir, `${personaNameOf(name)}.md`), 'utf8'); }
   catch { return DEFAULT_PERSONA; }
 }
 
+// 人格名就是文件名：只许中英文、数字、下划线、短横线，挡掉路径分隔符和 `..`（读写都不越界）。
+const PERSONA_NAME = /^[\w\u4e00-\u9fa5-]{1,32}$/;
+function personaNameOf(name, fallback = '小鲸鱼') {
+  const s = String(name ?? '').trim() || fallback;
+  if (!PERSONA_NAME.test(s)) throw new Error('人格名不合法：只能用中英文、数字、下划线、短横线，最多 32 字');
+  return s;
+}
+
 function writePersona(dir, name, text) {
+  const safe = personaNameOf(name);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${name}.md`), String(text));
+  writeFileSync(join(dir, `${safe}.md`), String(text));
 }
 
 function listPersonas(dir) {

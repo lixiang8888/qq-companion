@@ -5,3 +5,7 @@ node_modules/
 .npm-cache/
 
 .superpowers/
+
+# 阅读器脚本自己的运行日志
+scripts/launcher.log
+

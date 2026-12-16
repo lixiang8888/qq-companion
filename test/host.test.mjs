@@ -948,6 +948,44 @@ test('人格读写：保存后下一条回复就用新的', async () => {
   assert.match(readFileSync(join(dataDir, 'personas', '小鲸鱼.md'), 'utf8'), /另一个她/);
 });
 
+test('人格名不能越界：带路径的名字写不出去，也存不进配置', async () => {
+  const { ctx, host, dataDir } = setup();
+  const postJson = async (suffix, body) => {
+    const route = ctx.routes.find((r) => r.path.endsWith(suffix));
+    let out = '';
+    await route.handler(
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+        on: (ev, cb) => {
+          if (ev === 'data') cb(JSON.stringify(body));
+          if (ev === 'end') setTimeout(cb, 0);
+        },
+      },
+      { setHeader() {}, end: (s) => { out = s; } },
+    );
+    return JSON.parse(out);
+  };
+
+  const up = await postJson('/persona', { name: '..\\escaped', text: 'pwn' });
+  assert.equal(up.ok, false, '带路径分隔符的人格名要拒');
+  assert.ok(!existsSync(join(dataDir, 'escaped.md')), '没写到 personas 外面');
+
+  const deep = await postJson('/persona', { name: '../../escaped2', text: 'pwn' });
+  assert.equal(deep.ok, false);
+  assert.ok(!existsSync(join(dataDir, '..', 'escaped2.md')));
+  assert.equal(host.config.persona, '小鲸鱼', '非法名字没进配置');
+
+  const ok = await postJson('/persona', { name: '小鲸鱼', text: '你是另一个她' });
+  assert.equal(ok.ok, true, ok.message);
+  assert.match(readFileSync(join(dataDir, 'personas', '小鲸鱼.md'), 'utf8'), /另一个她/);
+
+  // 配置接口同一道闸：手填 persona 也不能穿越
+  const cfg = await postJson('/config', { persona: '../../escaped2' });
+  assert.equal(cfg.ok, false);
+  assert.equal(host.config.persona, '小鲸鱼');
+});
+
 // ---- 她的当下 ----
 const systemOf = (call) => (call?.messages || []).filter((m) => m.role === 'system')
   .map((m) => m.content.map((c) => c.text).join('')).join('\n');
