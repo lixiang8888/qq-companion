@@ -33,9 +33,9 @@ node scripts/preflight.mjs --install --online   # 装没装上 / OneBot 通不�
 真宿主端到端（不碰你的 DSH，`DSH_HOME` 指到工作区里）：
 
 ```powershell
-$env:DSH_HOME = 'D:\大烧货\工作区\.dsh-scratch'
+$env:DSH_HOME = '<工作区>\.dsh-scratch'
 dsh --profile scratch --from-default-profile web --dump-config
-dsh plugin --profile scratch add 'file:D:\大烧货\工作区\qq-companion'
+dsh plugin --profile scratch add 'file:<仓库目录>'
 # 另开窗口：node scripts/mock-stack.mjs
 $env:DEEPSEEK_API_KEY='dummy'; $env:DEEPSEEK_BASE_URL='http://127.0.0.1:18080'
 dsh --profile scratch --no-open

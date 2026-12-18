@@ -265,6 +265,12 @@ export function searchLore(dataDir, bookUrl, query, { limit = 2 } = {}) {
     push('finished', '读完后的回顾', `主线：${review.main || ''}。人物：${review.people || ''}。伏笔：${review.threads || ''}。感受：${review.feel || ''}`,
       `主线：${review.main || ''}；人物：${review.people || ''}；伏笔：${review.threads || ''}；感受：${review.feel || ''}`);
   }
+  // 弃书时写的回顾以前只在 finished 里找，弃掉的那本搜不到——她明明写过为什么弃，聊天里却翻不出来。
+  const dropped = lore.dropped?.review;
+  if (dropped) {
+    push('dropped', '弃读前的回顾', `主线：${dropped.main || ''}。人物：${dropped.people || ''}。伏笔：${dropped.threads || ''}。原因：${dropped.feel || lore.dropped.reason || ''}`,
+      `主线：${dropped.main || ''}；人物：${dropped.people || ''}；伏笔：${dropped.threads || ''}；原因：${dropped.feel || lore.dropped.reason || ''}`);
+  }
   docs.sort((a, b) => b.score - a.score);
   return docs.slice(0, Math.max(1, Number(limit) || 2)).map((d) => ({ ...d, bookName: state.name }));
 }
@@ -277,6 +283,7 @@ export function formatLoreRecall(hits = []) {
     const book = h.bookName ? `《${h.bookName}》` : '书里';
     if (h.kind === 'character') lines.push(`· ${book}人物「${h.title}」：${h.digest || h.snippet}`);
     else if (h.kind === 'finished') lines.push(`· ${book}读完后你记得的：${h.digest || h.snippet}`);
+    else if (h.kind === 'dropped') lines.push(`· ${book}弃读前记下的：${h.digest || h.snippet}`);
     else lines.push(`· ${book}大事件「${h.title}」：${h.digest || h.snippet}`);
   }
   const text = lines.join('\n');

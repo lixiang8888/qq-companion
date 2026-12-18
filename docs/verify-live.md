@@ -4,7 +4,7 @@
 
 ## 0. 装
 
-DSH 侧栏 **Plugins → Add plugin** → 绝对路径 `D:\大烧货\工作区\qq-companion` → 重启 DSH。
+DSH 侧栏 **Plugins → Add plugin** → 绝对路径 `<仓库目录>` → 重启 DSH。
 
 然后：
 

@@ -477,3 +477,18 @@ test('最近几章的反应：新的在前、能按时间切、跨书汇总', ()
   assert.deepEqual(recentReactions(st, { since: NOON - H / 2 }).map((r) => r.label), ['触动']);
   assert.deepEqual(recentReactions({}, {}), []);
 });
+
+test('注入那一行用标题里的真章号：序号 600 的「第五百九十一章」不是第 601 章', () => {
+  const live = { bookName: '放开那个女巫', index: 600, title: '第五百九十一章 新征程', at: NOON - H };
+  const line = novelLine(live, NOON);
+  assert.match(line, /第 591 章/);
+  assert.doesNotMatch(line, /第 601 章/);
+  assert.match(line, /新征程/);
+  // 缺章/标题没有章号时才退回 lastNum 或下标
+  assert.match(novelLine({ bookName: '某书', index: 4, title: '番外 一', lastNum: 7, at: NOON - H }, NOON), /第 7 章/);
+});
+
+test('[书:第N章]：中文数字也认；真正按章号找由 lookBook 的标题章号匹配处理', () => {
+  assert.deepEqual(parseBookLookup('第12章'), { kind: 'chapter', index: 11 });
+  assert.deepEqual(parseBookLookup('第一百零八章'), { kind: 'chapter', index: 107 });
+});

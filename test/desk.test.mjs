@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deskBatch, historyOf } from '../src/desk.js';
+import { deskBatch, historyOf, visibleUserText } from '../src/desk.js';
+import { splitReply } from '../src/message.js';
 
 const T0 = new Date(2026, 11, 10, 20, 0).getTime();
 
@@ -41,9 +42,30 @@ test('historyOf：只要最后 limit 条，空文本条目丢掉', () => {
   assert.equal(out[2].texts[0], '第29句');
 });
 
-test('historyOf：长转发文本原样进来（不截断、不崩）', () => {
+test('historyOf：长文本按在线同一口径拆条（关掉再开气泡数不变，不截断）', () => {
   const long = `【聊天记录】${'一'.repeat(2000)}`;
   const out = historyOf([{ role: 'assistant', text: long, at: T0 }], 5);
-  assert.equal(out[0].texts[0].includes('【聊天记录】'), true);
-  assert.ok(out[0].texts[0].length >= 2000);
+  assert.ok(out[0].texts.length > 1, '长消息和在线一样拆成多条气泡');
+  assert.deepEqual(out[0].texts, splitReply(long), '和在线发出去的气泡完全一致');
+  assert.equal(out[0].texts.join('').replace(/\s/g, ''), long.replace(/\s/g, ''), '一个字都不少');
+});
+
+test('historyOf：用户那句不显示内部图注和「他在回复…」前缀', () => {
+  const note = '（你看了一眼他刚发来的图：一个穿红裙子的女孩。知道就行，别复述）';
+  const h = [
+    { role: 'user', text: `[他是在回复「昨天那句」] ${note}你看看这张`, at: T0 },
+    { role: 'user', text: '（他发了一张图，你看不到内容——别猜，就说你看不到）在吗', at: T0 + 1 },
+  ];
+  const out = historyOf(h, 10);
+  assert.deepEqual(out[0].texts, ['你看看这张']);
+  assert.deepEqual(out[1].texts, ['在吗']);
+  assert.equal(visibleUserText('正常一句话'), '正常一句话');
+});
+
+test('historyOf：表情行（她发的）原样保留', () => {
+  const out = historyOf([
+    { role: 'assistant', text: '嗯', at: T0 },
+    { role: 'assistant', text: '（表情：无语）', at: T0 + 1 },
+  ], 5);
+  assert.deepEqual(out.map((m) => m.texts), [['嗯'], ['（表情：无语）']]);
 });

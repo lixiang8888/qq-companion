@@ -1,7 +1,7 @@
 // 插件入口：注入面、路由、以及不碰网络的那几条路径。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BUNDLED_LAUNCHER, createHost } from '../src/host.js';
@@ -1352,7 +1352,7 @@ test('她讲长故事可以自己接着讲：留 [续] 就再来一轮，讲完�
   const { ctx, host } = lifeSetup(['第一段[续]', '第二段[续]', '第三段讲完了'], NOON, { mergeWindowMs: 0 });
   await host.handleEvent(say('给我讲个长点的故事'));
   const said = host.session.snapshot().history.filter((m) => m.role === 'assistant').map((m) => m.text);
-  assert.deepEqual(said, ['第一段[续]', '第二段[续]', '第三段讲完了'], '她自己接了两轮，第三段没 [续] 就停');
+  assert.deepEqual(said, ['第一段', '第二段', '第三段讲完了'], '历史只留说出口的正文；她自己接了两轮，第三段没 [续] 就停');
   assert.equal(ctx.calls.length, 3, '一共三轮，不无限自说自话');
   assert.match(JSON.stringify(ctx.calls[1].messages), /接着讲/, '第二轮要告诉她是接着讲，不是他刚说了话');
 });
@@ -1366,7 +1366,7 @@ test('她接着讲的时候他插话：不再往下讲，先让他说', async ()
   await second;
 
   const said = host.session.snapshot().history.filter((m) => m.role === 'assistant').map((m) => m.text);
-  assert.deepEqual(said, ['第一段[续]', '你插话就插话吧'], '他开口了，她就不该再自己接着讲');
+  assert.deepEqual(said, ['第一段', '你插话就插话吧'], '他开口了，她就不该再自己接着讲');
   assert.equal(r1.continued, 0, '一轮续讲都没走');
 });
 
@@ -3420,14 +3420,14 @@ test('语义记忆：从他的原话学规矩，只有相关的那轮才带上�
 // ---- 2026-12-08：她的空间一条都没发过。真实素材取数 + 「日常」信号 + 不在信号别只生效一次 ----
 const QZ_T0 = new Date(2026, 0, 2, 10, 0, 0).getTime();
 
-function qzoneSetup({ files = {}, ctxOpts = {} } = {}) {
+function qzoneSetup({ files = {}, ctxOpts = {}, qzoneEnabled = true } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-qzone-'));
   const sent = [];
   const fetchImpl = async (url, init) => {
     sent.push({ path: new URL(String(url)).pathname, body: JSON.parse(init?.body || '{}') });
     return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { tid: '9001', time: 1 } }) };
   };
-  seedJson(dataDir, 'config.json', { enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9' } });
+  seedJson(dataDir, 'config.json', { enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9' }, qzone: { enabled: qzoneEnabled } });
   // 醒着才发公开说说：真机上这条由她的节奏状态维护，测试里直接给成醒着。
   seedJson(dataDir, 'rhythm.json', { at: QZ_T0, state: 'awake', since: QZ_T0 });
   for (const [name, body] of Object.entries(files)) {
@@ -3544,6 +3544,10 @@ test('桌面窗：她想发表情时只把「哪张」告诉窗口，绝不往 Q
   assert.equal(sent.length, 0, 'OneBot 一次都没碰——表情包没发到 QQ');
   const st = JSON.parse(readFileSync(join(dataDir, 'stickers.json'), 'utf8'));
   assert.equal(st.last, undefined, '桌面回合也不记「没发出去」，不会污染 QQ 那边的提醒');
+  const hist = await deskCall(deskRoute(ctx, 'history'), { method: 'GET', url: '/qq-companion/api/desk/history?limit=10' });
+  const rows = hist.messages.flatMap((m) => m.texts);
+  assert.ok(rows.includes('（表情：无语）'), '关掉再打开，表情那一行还在');
+  assert.equal(rows.length, out.parts.length + 1 + 1, '历史气泡数 = 他的话 + 文字 + 表情，和在线一致');
 });
 
 test('桌面窗：跨站、非 JSON、空消息、没认主都拒绝，且不产生回合', async () => {
@@ -3655,4 +3659,262 @@ test('桌面窗头像：窗里点一下选图就能换（POST 原始字节，存
   const got = await avatar.resource(new Request('http://127.0.0.1:1/qq-companion/api/desk/avatar'));
   assert.equal(got.status, 200, '换完立刻能取到');
   assert.equal(got.headers.get('content-type'), 'image/png');
+});
+
+// ---- 审计后补：标记不进历史 / 空间默认关 / 配置与状态兜底 ----
+
+test('历史只留说出口的话：[不回] 撤回、[晚点回] 只留正文', async () => {
+  const a = talkSetup({ replies: ['[不回]'] });
+  await a.say('在吗');
+  assert.equal(a.host.session.snapshot().history.filter((m) => m.role === 'assistant').length, 0, '[不回] 不能留成她上一句');
+  const b = talkSetup({ replies: ['等下说[晚点回:20]'] });
+  await b.say('晚上吃啥');
+  const said = b.host.session.snapshot().history.filter((m) => m.role === 'assistant').map((m) => m.text);
+  assert.deepEqual(said, ['等下说']);
+  assert.doesNotMatch(JSON.stringify(b.host.session.snapshot().history), /晚点回/);
+});
+
+test('空间默认关：不配 qzone.enabled 就不公开发；面板 qztest 只试判不真发', async () => {
+  const off = qzoneSetup({
+    qzoneEnabled: false,
+    files: { 'novel.json': { bookName: '书', index: 1, title: '第二章', at: QZ_T0 - HOUR_MS } },
+    ctxOpts: { reply: '今天读了一点。' },
+  });
+  const r = await off.host.qzone.evaluate();
+  assert.equal(r.post, false);
+  assert.match(r.reason, /空间没开/);
+  assert.equal(off.sent.length, 0, '默认关着不该往公开空间发');
+
+  const on = qzoneSetup({
+    files: { 'novel.json': { bookName: '书', index: 1, title: '第二章', at: QZ_T0 - HOUR_MS } },
+    ctxOpts: { reply: '今天读了一点。' },
+  });
+  const panel = on.ctx.routes.find((r) => r.path.endsWith('/panel'));
+  let html = '';
+  await panel.handler({ url: '/qq-companion/api/panel?qztest=1' }, { setHeader() {}, end: (s) => { html = s; } });
+  assert.match(html, /试判/);
+  assert.ok(!on.sent.some((s) => s.path.endsWith('/send_qzone_msg')), '?qztest=1 不发公开说说');
+  assert.equal(on.host.qzone.state().lastTid, undefined);
+});
+
+test('配置：wsToken 能从面板表单保存；手工改磁盘的其它项不被内存旧值冲掉', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-cfg2-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
+    enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9', wsUrl: 'ws://old', wsToken: 'OLD' },
+  }));
+  const ctx = fakeCtx();
+  const host = createHost(ctx, { dataDir, now: () => 0, log: quiet, autoStart: false });
+  let restarted = 0;
+  host.onebot.restart = () => { restarted += 1; };
+  const route = ctx.routes.find((r) => r.path.endsWith('/config'));
+  let out = '';
+  await route.handler(
+    formRequest({ wsUrl: 'ws://new', wsToken: 'NEW-WS', ownerQQ: '42' }),
+    { setHeader() {}, end: (s) => { out = String(s); } },
+  );
+  assert.match(out, /已保存/);
+  assert.equal(host.config.onebot.wsToken, 'NEW-WS');
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')).onebot.wsToken, 'NEW-WS');
+  assert.equal(restarted, 1, 'wsToken 变了也要重连');
+
+  // 手工往磁盘里加一项：面板只改 ownerQQ，别的项不能被内存旧 config 盖回去
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
+    enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9', wsUrl: 'ws://new' },
+    search: { enabled: true, key: 'KEEP-ME', maxPerDay: 7 },
+  }));
+  await route.handler(
+    formRequest({ ownerQQ: '10001' }),
+    { setHeader() {}, end: (s) => { out = String(s); } },
+  );
+  assert.equal(host.config.ownerQQ, '10001');
+  assert.equal(host.config.search.key, 'KEEP-ME');
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')).search.maxPerDay, 7);
+  assert.ok(!existsSync(join(dataDir, 'config.json.tmp')), '原子写不留 tmp');
+});
+
+test('配置坏了先备份成 .corrupt-* 再回默认值', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-cfg-bad-'));
+  writeFileSync(join(dataDir, 'config.json'), '{ 坏掉的 json');
+  const host = createHost(fakeCtx(), { dataDir, now: () => 0, log: quiet, autoStart: false });
+  assert.equal(host.config.ownerQQ, '');
+  assert.ok(readdirSync(dataDir).some((n) => n.startsWith('config.json.corrupt-')), '坏配置要留证');
+});
+
+test('状态兜底：memory.json 是空对象也不炸 /state 和 /panel；坏 wsUrl 不崩并能打开面板', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-shape-'));
+  writeFileSync(join(dataDir, 'memory.json'), '{}');
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
+    enabled: true, ownerQQ: '42', onebot: { wsUrl: 'not a ws url', httpUrl: 'http://127.0.0.1:9' },
+  }));
+  const ctx = fakeCtx();
+  const host = createHost(ctx, { dataDir, now: () => 0, log: quiet, autoStart: false });
+  assert.ok(ctx.routes.some((r) => r.path.endsWith('/panel')), '路由照常注册');
+  const read = async (path) => {
+    let out = '';
+    await ctx.routes.find((r) => r.path.endsWith(path)).handler({ url: `/qq-companion/api${path}` }, { setHeader() {}, end: (s) => { out = s; } });
+    return out;
+  };
+  const state = JSON.parse(await read('/state'));
+  assert.equal(state.ok, true);
+  assert.deepEqual(state.memory.records, []);
+  const html = await read('/panel');
+  assert.match(html, /记忆/);
+  host.onebot.start();
+  assert.equal(host.onebot.state, 'error', '坏地址停在 error 状态而不是抛出');
+});
+
+test('面板发图自检只收 http(s) 地址：本机路径不被读出来发走', async () => {
+  const { ctx, sent } = talkSetup({ replies: ['嗯'] });
+  const panel = ctx.routes.find((r) => r.path.endsWith('/panel'));
+  let html = '';
+  await panel.handler(
+    { url: `/qq-companion/api/panel?sendimg=${encodeURIComponent('C:\\Windows\\win.ini')}` },
+    { setHeader() {}, end: (s) => { html = s; } },
+  );
+  assert.match(html, /只接受 http\(s\)/);
+  assert.equal(sent.length, 0, '不该碰网关发任何东西');
+});
+
+test('/config 与 /persona 的 POST 有体积上限', async () => {
+  const { ctx } = talkSetup({ replies: ['嗯'] });
+  const big = 'x'.repeat(300 * 1024);
+  const req = () => {
+    const r = {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      on(ev, cb) { if (ev === 'data') cb(big); if (ev === 'end') setTimeout(cb, 0); return r; },
+    };
+    return r;
+  };
+  for (const path of ['/config', '/persona']) {
+    const route = ctx.routes.find((r) => r.path.endsWith(path));
+    let out = '';
+    await route.handler(req(), { setHeader() {}, end: (s) => { out = s; } });
+    const j = JSON.parse(out);
+    assert.equal(j.ok, false);
+    assert.match(j.message, /太长/);
+  }
+});
+
+test('被打断的续讲不留在历史里（session.continue 写了也要撤回）', async () => {
+  const t = talkSetup({ replies: ['x'] });
+  let n = 0;
+  let started = false;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  t.ctx.llm.stream = async function* () {
+    n += 1;
+    t.ctx.calls.push({ n });
+    if (n === 1) yield { type: 'text-delta', text: '第一段[续]' };
+    else if (n === 2) {
+      started = true;
+      await gate;
+      yield { type: 'text-delta', text: '这段被打断的续讲' };
+    } else yield { type: 'text-delta', text: '嗯' };
+    yield { type: 'finish', reason: { kind: 'done' } };
+  };
+  const first = t.say('讲个故事');
+  for (let i = 0; i < 100 && !started; i += 1) await new Promise((r) => setTimeout(r, 0));
+  assert.equal(started, true, '续讲请求已经发出');
+  const second = t.say('等一下');
+  release();
+  await first;
+  await second;
+  const hist = t.host.session.snapshot().history;
+  assert.ok(hist.some((m) => m.role === 'assistant' && m.text === '第一段'), '说出去的第一段留着');
+  assert.ok(!hist.some((m) => m.text.includes('被打断的续讲')), '没人收到的续讲不能留在她的历史里');
+});
+
+test('小窗回合先冲掉还在合并窗口里的 QQ 消息，不插队', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-desk-order-'));
+  const sent = [];
+  const timers = [];
+  const later = (fn) => { timers.push(fn); return timers.length - 1; };
+  const clear = (h) => { if (typeof h === 'number') timers[h] = null; };
+  const ctx = fakeCtx({ replies: ['回 QQ', '回桌面'] });
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9' } }));
+  const fetchImpl = async (url, init) => {
+    sent.push({ path: new URL(String(url)).pathname, body: JSON.parse(init?.body || '{}') });
+    return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) };
+  };
+  const host = createHost(ctx, {
+    dataDir, now: () => 0, log: quiet, autoStart: false, sleep: async () => {}, fetchImpl,
+    mergeWindowMs: 3000, mergeMaxWaitMs: 5000, later, clear,
+  });
+  const qq = host.handleEvent({ post_type: 'message', message_type: 'private', user_id: 42, raw_message: 'QQ 第一句', time: 0 });
+  const desk = await deskCall(
+    ctx.routes.find((r) => r.path.endsWith('/desk/say')),
+    { body: { text: '桌面一句' } },
+  );
+  await qq;
+  assert.deepEqual(desk.parts, ['回桌面']);
+  assert.equal(sent.filter((s) => s.path.endsWith('/send_private_msg')).length, 1, 'QQ 那条也先被处理发出');
+  const order = host.session.snapshot().history.map((m) => m.text);
+  assert.ok(order.indexOf('QQ 第一句') < order.indexOf('桌面一句'), 'QQ 先于桌面');
+});
+
+test('后台调模型不挡他的消息：日记/生活卡住时她照样先回他', async () => {
+  const t = talkSetup({ replies: ['x'] });
+  let n = 0;
+  let started = false;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  t.ctx.llm.stream = async function* () {
+    n += 1;
+    t.ctx.calls.push({ n });
+    if (n === 1) {
+      started = true;
+      await gate;
+      yield { type: 'text-delta', text: '在收拾桌子|30' };
+    } else {
+      yield { type: 'text-delta', text: '在呢' };
+    }
+    yield { type: 'finish', reason: { kind: 'done' } };
+  };
+  const ticking = t.host.tick();
+  for (let i = 0; i < 100 && !started; i += 1) await new Promise((r) => setTimeout(r, 0));
+  assert.equal(started, true, '后台任务已经占着模型调用');
+  await t.say('在吗');
+  assert.ok(t.texts().includes('在呢'), '他的消息没有排在后头等日记');
+  release();
+  await ticking;
+});
+
+test('主动搭话发送失败不扣额度/冷却：下一次还能发', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-poke-fail-'));
+  let failSends = false;
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/send_private_msg') && failSends) throw new Error('网关挂了');
+    sent.push({ path, body: JSON.parse(init?.body || '{}') });
+    return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) };
+  };
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
+    enabled: true, ownerQQ: '42', onebot: { httpUrl: 'http://127.0.0.1:9' },
+    proactive: { enabled: true, minIdleMinutes: 180, quietFrom: 0, quietTo: 0 },
+  }));
+  let clock = new Date(2026, 0, 1, 9, 0, 0).getTime();
+  const ctx = fakeCtx({ replies: ['嗯', '{"send":true,"message":"在干嘛"}', '{"send":true,"message":"在干嘛呀"}'] });
+  const host = createHost(ctx, { dataDir, now: () => clock, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+  await host.handleEvent({ post_type: 'message', message_type: 'private', user_id: 42, raw_message: '早', time: Math.floor(clock / 1000) });
+  clock += 4 * 3600e3;
+  failSends = true;
+  const bad = await host.proactive.tick();
+  assert.equal(bad.sent, 0);
+  const afterBad = host.proactive.state();
+  assert.equal(afterBad.day, undefined, '没发出去不记今天找过');
+  assert.equal(afterBad.lastPokeAt, undefined, '不进入冷却');
+  failSends = false;
+  const ok = await host.proactive.tick();
+  assert.equal(ok.sent, 1, '下一次照样能发');
+  assert.ok(host.proactive.state().lastPokeAt > 0);
+});
+
+test('睡着的时候不记「被晾」：没人接是在睡觉，不是被晾', async () => {
+  const { host, say, tick } = talkSetup({ replies: ['晚安，我先睡了'] });
+  await say('不早了');
+  tick(25 * 60e3);
+  await host.tick();
+  assert.notEqual(host.companion.snapshot().emotion.label, '被晾');
+  assert.equal(host.proactive.state().leftOnRead, undefined);
 });

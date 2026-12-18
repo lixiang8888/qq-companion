@@ -17,6 +17,20 @@ export function createJsonStore(file, { defaults = () => ({}), log = () => {}, b
         if (!existsSync(file)) return defaults();
         return JSON.parse(readFileSync(file, 'utf8'));
       } catch (error) {
+        // 主文件坏了先看上一版 .bak：备份存在就恢复它，别直接当新文件重置。
+        // 坏文件照样改名留证；备份也坏才真的回初始状态。
+        const bak = `${file}.bak`;
+        try {
+          if (existsSync(bak)) {
+            const recovered = JSON.parse(readFileSync(bak, 'utf8'));
+            try { renameSync(file, `${file}.corrupt-${Date.now()}`); } catch { /* 留证失败不挡恢复 */ }
+            writeFileSync(`${file}.tmp`, JSON.stringify(recovered, null, 2));
+            renameSync(`${file}.tmp`, file);
+            lastBackupAt = now();
+            log(`状态文件读坏了，已从 .bak 恢复：${error.message}`);
+            return recovered;
+          }
+        } catch { /* .bak 也坏：走下面的重置 */ }
         try { renameSync(file, `${file}.corrupt-${Date.now()}`); } catch { /* 留证失败就算了 */ }
         log(`状态文件读坏了，已重置：${error.message}`);
         return defaults();

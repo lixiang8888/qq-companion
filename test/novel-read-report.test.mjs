@@ -51,3 +51,12 @@ test('解析：兼容老格式 [本章:…]（没有大事件/人物也能用）
   assert.deepEqual(r.characters, []);
   assert.match(r.rest, /\[读:闷 2\]/);
 });
+
+test('解析：没闭合的标签不会留在感想里，也不会吞掉后面闭合的同类标签', () => {
+  const r = parseReadReport('好看。[本章:罗兰刚进王都\n[人物:罗兰|王子|冷静]\n[读:触动 2] 后面还记得');
+  assert.equal(r.chapter, '罗兰刚进王都');
+  assert.equal(r.characters.length, 1);
+  assert.equal(r.characters[0].traits, '冷静');
+  assert.doesNotMatch(r.rest, /\[本章|\[人物/);
+  assert.match(r.rest, /\[读:触动 2\]/);
+});

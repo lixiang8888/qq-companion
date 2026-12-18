@@ -32,7 +32,7 @@ node scripts/preflight.mjs --online      # OneBot 通不通（只读）
 | problem | 意思 | 处置 |
 | --- | --- | --- |
 | `invalid-spec` | 路径/target 写错 | 用**绝对路径**，别用相对路径 |
-| `not-a-package` | 目录里没有合法 `package.json` | 确认填的是 `D:\大烧货\工作区\qq-companion` 这一层 |
+| `not-a-package` | 目录里没有合法 `package.json` | 确认填的是 `<仓库目录>` 这一层 |
 | `not-a-bundle` | `package.json` 没有 `dsh.bundle.patch` | 确认文件没被改坏；`node test/bundle.test.mjs` 会先红 |
 | `already-installed` | 同名已装 | 用 update，或先 remove |
 | `network` | 需要联网（git/npm 目标） | 本地目录安装不需要联网；看到了说明填的是 git 地址 |
@@ -71,14 +71,14 @@ ovel.json 的 wakeAt——有值就代表尝试过（30 分钟冷却，只写时
 
 排查顺序：
 
-1. **看脚本日志**：D:\大烧货\apkstart\launcher.log。每一步都写了时间戳，卡在哪一步一目了然。
+1. **看脚本日志**：<阅读器脚本目录>\launcher.log。每一步都写了时间戳，卡在哪一步一目了然。
 2. **配置里的脚本还在不在**：config.json 的 
 ovel.launcher。这个文件在仓库外，**真机上被删过一次**，
    丢了以后 wakeAt 照样会写、模拟器永远起不来。
    现在配置路径不存在时会自动改用仓库里的副本 scripts/启动阅读器.ps1（留这份就是为了这个）。
 3. **手动跑一遍**：
    `powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "D:\大烧货\apkstart\启动阅读器.ps1"
+   powershell -NoProfile -ExecutionPolicy Bypass -File "<阅读器脚本目录>\启动阅读器.ps1"
    `
    冷启约 40 秒；已经在跑且后端通时 0 秒返回。
 4. **体检**：Invoke-RestMethod http://127.0.0.1:1123/getBookshelf，能拿到书架就通了。

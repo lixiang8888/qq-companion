@@ -102,11 +102,11 @@ Schedule、委派、记忆基础设施、可选 B站 MCP。绑 DSH 0.2.0-rc.2，
 
 | 项 | 我们的选择 |
 |---|---|
-| 形态 | **轻量便携版**（96 MiB，解压到 `D:\大烧货\apkstart\app`；运行时首次启动联网下到 `%APPDATA%\ApkStart\runtime`，约 4 GB） |
+| 形态 | **轻量便携版**（96 MiB，解压到 `<阅读器脚本目录>\app`；运行时首次启动联网下到 `%APPDATA%\ApkStart\runtime`，约 4 GB） |
 | 只有改过的东西 | 它的 `settings.json`：`autoStart:false`、`autoDeploy:false`、`prewarm:false`、`device:''`（原来指 MuMu 的 127.0.0.1:5555） |
 | ApkStart 本体 | **不常驻**：它的 GUI 现在不在链路里。我们只用它的运行时目录（`runtime\platform-tools\adb.exe`、`runtime\emulator\emulator.exe`）和 AVD |
 | 运行时 | 手工建的 AVD `qqreader`（Android 14），adb 端口 **5038**（避开 MuMu 的 5037），模拟器 5580，`forward tcp:1123 → tcp:1122` |
-| 谁拉起它 | 我们自己的 `D:\大烧货\apkstart\启动阅读器.ps1`（7 步：DSH → SnowLuma → adb → 模拟器 → 拉起 Legado → 点开 Web 服务 → 体检）——**只做编排**，不重写 ApkStart |
+| 谁拉起它 | 我们自己的 `<阅读器脚本目录>\启动阅读器.ps1`（7 步：DSH → SnowLuma → adb → 模拟器 → 拉起 Legado → 点开 Web 服务 → 体检）——**只做编排**，不重写 ApkStart |
 
 **两条它教给我们的经验**（都不是它的 bug，是安卓/Electron 的坑）：
 

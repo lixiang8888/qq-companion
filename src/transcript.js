@@ -9,6 +9,7 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stampOf } from './session.js';
+import { sanitizeSecrets } from './memory/sanitize.js';
 
 /** 什么算「他在回忆」：只有这种话才值得去翻旧账，否则每句都翻会把她变成检索机。 */
 export const RECALL_MARKERS = /记得|记不记得|还记|忘了|上次|上回|之前|那天|那次|那时候|说过|提过|以前|前几|昨天你说|早上说/;
@@ -38,7 +39,7 @@ export function tokenize(text) {
 
 /** 追加一条。写不进去就算了——归档失败不该挡着她回话。 */
 export function appendTranscript(dir, { at, role, text }) {
-  const body = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const body = sanitizeSecrets(String(text ?? '').replace(/\s+/g, ' ').trim());
   if (!body) return false;
   try {
     const file = join(dir, `transcript-${monthKey(at)}.jsonl`);
@@ -63,7 +64,7 @@ export function readTranscript(dir, { now = Date.now(), months = MONTHS_BACK } =
       if (!line.trim()) continue;
       try {
         const r = JSON.parse(line);
-        if (r?.at && r?.text) rows.push({ at: Number(r.at), role: r.role === 'assistant' ? 'assistant' : 'user', text: String(r.text) });
+        if (r?.at && r?.text) rows.push({ at: Number(r.at), role: r.role === 'assistant' ? 'assistant' : 'user', text: sanitizeSecrets(String(r.text)) });
       } catch { /* 坏行跳过 */ }
     }
   }

@@ -5,6 +5,7 @@
 // 这里只依赖一个 complete({system, messages}) → string 的注入点，方便离线测。
 
 import { stripTimeStamps } from './message.js';
+import { sanitizeSecrets } from './memory/sanitize.js';
 
 // 摘要上限：太短会把「聊了这么多天」压成几句；太长每轮都在为旧账付费。
 export const DEFAULT_SUMMARY_MAX_CHARS = 1600;
@@ -159,8 +160,10 @@ export function createLocalSession({
   if (typeof complete !== 'function') throw new Error('createLocalSession 需要 complete()');
 
   /** @type {{role:'user'|'assistant',text:string,at:number}[]} */
-  let history = Array.isArray(initial?.history) ? initial.history.slice(-(maxRecent || keepRecent * 2)) : [];
-  let summary = typeof initial?.summary === 'string' ? initial.summary : '';
+  let history = Array.isArray(initial?.history)
+    ? initial.history.slice(-(maxRecent || keepRecent * 2)).map((m) => ({ ...m, text: sanitizeSecrets(m?.text ?? '') }))
+    : [];
+  let summary = typeof initial?.summary === 'string' ? sanitizeSecrets(initial.summary) : '';
   let compactions = Number(initial?.compactions) || 0;
   // 压缩为什么失败：以前这里 catch 完什么都不留，结果 84 条历史、0 次压缩，谁也不知道发生了什么。
   let lastError = initial?.lastError || null;
@@ -263,9 +266,10 @@ export function createLocalSession({
      */
     async prompt(chatId, text, { context = '', images = [] } = {}) {
       const at = now();
-      history.push({ role: 'user', text: String(text), at });
+      const userText = sanitizeSecrets(String(text));
+      history.push({ role: 'user', text: userText, at });
       // 归档在压缩之前：压缩会把原文吃掉，而这里正是原文还在的那一瞬。
-      try { onMessage?.({ role: 'user', text: String(text), at }); } catch { /* 归档失败不影响回话 */ }
+      try { onMessage?.({ role: 'user', text: userText, at }); } catch { /* 归档失败不影响回话 */ }
       if (history.length > compactAt) {
         // 条数够了也要看年龄：比 keepHours 更年轻的一句都不压。
         // 不这样的话，一个晚上聊四十句，当晚就把整晚原文压成一句摘要。
@@ -300,7 +304,7 @@ export function createLocalSession({
           messages: msgs.map(({ images, ...rest }) => rest),
         });
       }
-      const clean = stripTimeStamps(String(reply ?? '').trim());
+      const clean = sanitizeSecrets(stripTimeStamps(String(reply ?? '').trim()));
       // 空回复（被过滤、被掐断）不要写进历史：下一轮模型会看见一条空的「她说过的话」，
       // 只会让她更不会说话。留白就留白，由上层决定发不发。
       if (clean) {
@@ -330,7 +334,7 @@ export function createLocalSession({
           messages: [...msgs, { role: 'user', text: '（他没说话，你接着上一段往下讲。）' }],
         });
       }
-      const clean = stripTimeStamps(String(reply ?? '').trim());
+      const clean = sanitizeSecrets(stripTimeStamps(String(reply ?? '').trim()));
       if (clean) history.push({ role: 'assistant', text: clean, at: now() });
       save();
       return clean;
@@ -350,7 +354,7 @@ export function createLocalSession({
         if (i >= 0) msgs[i] = { ...msgs[i], images: lastImages };
       }
       const reply = await complete({ system: systemOf(context), messages: msgs });
-      const clean = stripTimeStamps(String(reply ?? '').trim());
+      const clean = sanitizeSecrets(stripTimeStamps(String(reply ?? '').trim()));
       if (clean) {
         const at = now();
         if (history.at(-1)?.role === 'assistant') history[history.length - 1] = { role: 'assistant', text: clean, at };
@@ -367,10 +371,24 @@ export function createLocalSession({
      * 不记下来的话，他下一句接上时她会完全不知道自己刚说过什么。
      */
     note(text, { role = 'assistant', at = now() } = {}) {
-      const clean = String(text ?? '').trim();
+      const clean = sanitizeSecrets(String(text ?? '').trim());
       if (!clean) return false;
       history.push({ role, text: clean, at });
       try { onMessage?.({ role, text: clean, at }); } catch { /* 归档失败不影响回话 */ }
+      save();
+      return true;
+    },
+
+    /**
+     * 改写/撤回她刚才那条 assistant 记录：发出去的是剥掉标记的正文；选「不回」或被打断的续讲
+     * 根本没发出去，不能留在历史里变成「她说过的话」。空文本 = 删掉最后一条 assistant。
+     */
+    rewriteLastAssistant(text = '') {
+      const last = history[history.length - 1];
+      if (!last || last.role !== 'assistant') return false;
+      const clean = String(text ?? '').trim();
+      if (clean) history[history.length - 1] = { ...last, text: clean };
+      else history.pop();
       save();
       return true;
     },
@@ -381,5 +399,4 @@ export function createLocalSession({
     get size() { return history.length; },
   };
 }
-
 

@@ -51,7 +51,7 @@ export const LEVELS = [
   { n: 3, name: '第三关', waves: 7, plants: ['sunflower', 'peashooter', 'wallnut', 'snowpea'],
     tip: '铁桶僵尸很肉，寒冰能把它拖慢。' },
   { n: 4, name: '第四关', waves: 12, plants: ['sunflower', 'peashooter', 'wallnut', 'snowpea', 'repeater', 'chomper'],
-    tip: '双发打得快，大嘴花能吃掉贴脸的僵尸。' },
+    tip: '双发打两下；大嘴花是吐叶子的远程，不会吃掉贴脸的僵尸。' },
   { n: 5, name: '第五关', waves: 20, plants: Object.keys(PLANTS),
     tip: '最后二十波，九种植物全给你了。撑过去就通关。' },
 ];
@@ -201,7 +201,7 @@ export function gameTurnPrompt({ state = {}, minutesLeft = 0 } = {}) {
     `你在玩《植物大战僵尸》（一个开源复刻版，不是原版，数值不一样）。这一局是第 ${lv.n} 关，打 ${lv.waves} 波。`,
     `草地 5 行 × 9 列（行从上到下 1-5，列从左到右 1-9）。僵尸从右边来，走到最左边你就输；撑过 ${lv.waves} 波就过关。`,
     '每波固定 30 秒，时间到就下一波，不等你清完；越往后一波更多、来得更密、咬得更重。',
-    `这一关你能用的植物：${cost}。向日葵也会射击${lv.plants.includes('wallnut') ? '，坚果很肉' : ''}。僵尸血量：${hp}。`,
+    `这一关你能用的植物：${cost}。向日葵不射击，只产阳光${lv.plants.includes('wallnut') ? '；坚果很肉' : ''}。僵尸血量：${hp}。`,
     '你这一回合只能做一件事：在某一格种一棵植物，或者先等一等（攒阳光、等冷却）。',
     '只回一行，不要解释：`[种:豌豆 3,2]` 或 `[等]`。',
     lv.tip,

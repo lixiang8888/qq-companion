@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   INTENT_DEFAULTS, MAX_SHOWN, addLoop, bestRun, computeDrives, createIntents, deriveGoal, detectDone,
-  detectSpoken, driveLine, dueLoops, expireDue, isOpen, looksLikeShell, makeLoop, markDropped, markMissed,
+  detectPromiseDone, detectSpoken, driveLine, dueLoops, expireDue, isOpen, looksLikeShell, makeLoop, markDropped, markMissed,
   markSpoken, mentions, openLoops, parseShare, parseWant, promptLoopLines, renderIntentBlock,
   renderPromiseBlock, SHARE_PROMPT_LINE, shareGate,
 } from '../src/intent.js';
@@ -229,6 +229,26 @@ test('有话说：总主动额度受 proactive 的 maxPerDay 管', () => {
   assert.match(r.reason, /够多/);
 });
 
+test('有话说：她也说过「晚点再想」和每天想的上限，不能每十分钟再调一次模型', () => {
+  const st = addLoop(createIntents(), tell({ now: DAY_T0 - HOUR }));
+  const day = DAY_KEY(DAY_T0);
+  const base = { now: DAY_T0, cfg: shareCfg, loops: st.loops, mood: 0.6, lastUserAt: DAY_T0 - 3 * HOUR };
+  assert.match(shareGate({ ...base, state: { waitUntil: DAY_T0 + HOUR } }).reason, /晚点再想/);
+  assert.match(shareGate({ ...base, state: { thinks: { day, n: 12 } } }).reason, /够多/);
+  assert.equal(shareGate({ ...base, state: { thinks: { day, n: 11 } } }).ok, true);
+});
+
+test('想说的事只留最近 6 条：读一天书不会堆几十条在过期里烂掉', () => {
+  let st = createIntents();
+  for (let i = 0; i < 10; i += 1) {
+    st = addLoop(st, tell({ source: `novel:book:${i}`, text: `第 ${i} 件事`, now: T0 + i }));
+  }
+  const open = openLoops(st, T0 + 100);
+  assert.equal(open.length, 6);
+  assert.match(open[0].text, /第 4 件事/);
+  assert.match(open.at(-1).text, /第 9 件事/);
+});
+
 // ---- 驱力 ----
 
 test('驱力：全部由真事算，固定输入固定输出', () => {
@@ -291,10 +311,11 @@ test('跨天目标：只从真进度里算；一天只看一次', () => {
   assert.ok(g);
   assert.match(g.text, /剩下的 8 章读完/);
   assert.equal(g.kind, 'do');
-  // 只剩很多章时不立「读完」这个目标，退回到游戏目标
+  // 长篇还在中段：立今天读三章的小目标（真机读到 600/1000 章时也能触发，以前什么都不立）
   const far = deriveGoal(createIntents(), { now: T0, novel: { ...novel, index: 10, bookTotal: 150 }, game: {} });
   assert.ok(far);
-  assert.match(far.text, /第 1 关/);
+  assert.match(far.text, /今天再读 3 章/);
+  assert.match(far.text, /放开那个女巫/);
   // 游戏目标：第五关之前，第 cleared+1 关
   const gm = deriveGoal(createIntents(), { now: T0, novel: {}, game: { library: { pvz: { cleared: [1, 2] } } } });
   assert.ok(gm);
@@ -318,4 +339,15 @@ test('读后感/局后感想那一行：要她带由头，别只写心里那半�
   assert.match(SHARE_PROMPT_LINE, /\[想说:/);
   // 2026-12-13：他记不清那本书，她写「罗兰把矿渣当珍宝」他接不住——要她先交代是谁/什么事。
   assert.match(SHARE_PROMPT_LINE, /是谁、出了什么事/);
+});
+
+test('承诺真做到了要销账：说她兑现了那件事 / 自己做掉了那件小事', () => {
+  let st = createIntents();
+  st = addLoop(st, makeLoop({ kind: 'promise', text: '回来给你讲那个结局', source: 'p:1', now: T0, dueAt: T0 + 2 * HOUR }));
+  st = addLoop(st, makeLoop({ kind: 'do', about: 'self', text: '把书桌上摊的东西归一遍', source: 'imp:1', now: T0 }));
+  st = addLoop(st, tell({ source: 'n:1', text: '地蛋这名字' }));
+  const r = detectPromiseDone(st, '结局其实挺俗的，他把书桌也收好了', T0 + 3 * HOUR);
+  assert.equal(r.done.length, 2, '承诺 + 自己答应的小事都销账');
+  assert.ok(openLoops(r.state, T0 + 4 * HOUR).every((l) => l.kind !== 'promise' && !(l.kind === 'do' && l.about === 'self')));
+  assert.equal(openLoops(r.state, T0 + 4 * HOUR).length, 1, '没说到的那条「想说」不跟着销');
 });

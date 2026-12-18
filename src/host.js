@@ -4,7 +4,7 @@
 // 而且插件进程内调用 ctx.llm 已经足够。少一层协议，就少一处会随 DSH 升级而坏的地方。
 
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync, unlinkSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,7 +37,7 @@ import { applyInsights, composePrompt as insightsPrompt, createInsights, dueInsi
 import { applySettle, applyThought, createImpulses, dueSettle, dueThought, IMPULSE_DEFAULTS, noteTry, parseSettle, parseThought, renderImpulses, repeatThought, settlePrompt, thoughtPrompt, topicOf } from './impulse.js';
 import {
   INTENT_DEFAULTS, INTENT_MAX, REPLY_TTL_MS, SHARE_PROMPT_LINE, WANT_PROMPT_LINE,
-  addLoop, computeDrives, createIntents, deriveGoal, detectDone, detectSpoken, driveLine, dueLoops,
+  addLoop, computeDrives, createIntents, deriveGoal, detectDone, detectPromiseDone, detectSpoken, driveLine, dueLoops,
   expireDue, looksLikeShell, makeLoop, markDropped, markMissed, markSpoken, openLoops, parseShare,
   parseWant, promptLoopLines, renderIntentBlock, renderPromiseBlock, shareGate,
 } from './intent.js';
@@ -62,7 +62,7 @@ import { DEFAULTS as PROACTIVE_DEFAULTS, composePokePrompt, notePoked, noteSaidB
 import { DEFAULTS as URGENT_DEFAULTS, noteNudge, shouldNudge } from './urgent.js';
 import { composePokeReply, normalizePoke, parsePokeReaction, pokeFromMessage } from './poke.js';
 import { perceive } from './perceive.js';
-import { BORED_QUIET_MS, createNovel, isBored, mindLine, nextRead, noteRead, noteThought, novelLine, parseBookLookup, parseChapterNote, parseReadReport, parseReaction, planRead, PREFERRED_SOURCE, reactionEmotion, READ_MAX_CHARS, recentReactions, READ_SKIP_TRIES, READING_EMOTION_DAY_MAX, REREAD_MIN_ATTITUDE, shouldDrop, updateBook, chapterNotePrompt } from './novel.js';
+import { BORED_QUIET_MS, createNovel, isBored, mindLine, nextRead, noteRead, noteThought, novelLine, numOfTitle, parseBookLookup, parseChapterNote, parseReadReport, parseReaction, planRead, PREFERRED_SOURCE, reactionEmotion, READ_MAX_CHARS, recentReactions, READ_SKIP_TRIES, READING_EMOTION_DAY_MAX, REREAD_MIN_ATTITUDE, shouldDrop, updateBook, chapterNotePrompt } from './novel.js';
 import { dropBook, finishBook, formatLoreRecall, formatRecall, hasMetaMatch, loadLore, lorePromptBlock, recordChapter, recentChapters, searchBooks, searchLore, CHAPTER_KEEP as NOVEL_KEEP } from './novel-archive.js';
 import { fetchWeather, isStale, placeOf, weatherLine } from './weather.js';
 import { SCREEN_TTL, readScreen, sanitize, screenLine } from './screen.js';
@@ -85,7 +85,7 @@ import { choosePastime } from './pastime.js';
 export const name = 'qq-companion';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-// 读书自启脚本的仓库副本。真机上它放 D:\大烧货\apkstart\启动阅读器.ps1（配置里指过去），
+// 读书自启脚本的仓库副本。真机上它放 <阅读器脚本目录>\启动阅读器.ps1（配置里指过去），
 // 那边被删过一次，结果她再也拉不起模拟器——所以这里留一份，配置里的路径不在时用它兜底。
 export const BUNDLED_LAUNCHER = join(HERE, '..', 'scripts', '启动阅读器.ps1');
 
@@ -214,6 +214,8 @@ const DEFAULT_CONFIG = {
   bilibili: { enabled: false, edgePath: '', headless: true, ...BILI_DEFAULTS },
   // 聊天原文归档（按月一个 jsonl）：压缩之后能翻回原话的唯一地方。
   transcript: { enabled: true },
+  // QQ 空间：公开发说说、自动回评论默认关——要明确打开才会往外发。
+  qzone: { enabled: false, ugcRight: 4 },
 };
 
 export function defaultDataDir() {
@@ -241,7 +243,15 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   ensurePersona(personaDir, log);
 
   const store = createJsonStore(join(dataDir, 'affect.json'), { defaults: () => initState(now()), log: (m) => log.warn?.(m) });
-  const memoryStore = createJsonStore(join(dataDir, 'memory.json'), { defaults: () => createCard(now()), log: (m) => log.warn?.(m) });
+  const rawMemoryStore = createJsonStore(join(dataDir, 'memory.json'), { defaults: () => createCard(now()), log: (m) => log.warn?.(m) });
+  // memory.json 是手改/旧版/截断过的空对象时，别让 /state、/panel 在 records.filter 上炸掉：读侧兜底成空卡。
+  const memoryStore = {
+    load() {
+      const cur = rawMemoryStore.load();
+      return cur && typeof cur === 'object' && Array.isArray(cur.records) ? cur : createCard(now());
+    },
+    save: (v) => rawMemoryStore.save(v),
+  };
   // 语义记忆：从他嘴里学到的长期规矩/偏好（记忆卡存「发生了什么」，这里存「以后都算数的」）。
   const semanticStore = createJsonStore(join(dataDir, 'semantics.json'), { defaults: () => createSemantic(now()), log: (m) => log.warn?.(m) });
   // 技能记忆：她玩出来、能带到下一局的打法，和那局真实输赢绑在一起。
@@ -914,6 +924,37 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     return loop.id;
   }
 
+  /**
+   * 她真的说出口的一段话落回状态：去睡/去忙、兑现承诺、说到没说到的事、新许下的承诺。
+   * 主动搭话和续讲和普通回复一样算「她说过的话」——以前后两条路只发消息不落状态。
+   */
+  function noteSaidState(text, t) {
+    const s = String(text ?? '').trim();
+    if (!s) return;
+    if (rhythmOn()) {
+      const claim = parseRhythmClaim(s);
+      const applied = claim ? applyClaim(rhythmStore.load(), claim, t, rhythmCfg()) : null;
+      if (applied) {
+        rhythmStore.save(applied);
+        log.info?.(`她说要去${claim.state === 'asleep' ? '睡' : '忙'}：${claim.state} 状态已记下`);
+      }
+    }
+    if (intentsOn()) {
+      const done = detectPromiseDone(intentStore.load(), s, t);
+      if (done.done.length) intentStore.save(done.state);
+      const sp = detectSpoken(intentStore.load(), s, t);
+      if (sp.spoken.length) intentStore.save(sp.state);
+      const promise = parsePromise(s, t);
+      if (promise) {
+        const l = promiseLoop(promise, { now: t });
+        if (l) {
+          intentStore.save(addLoopCapped(intentStore.load(), l));
+          log.info?.(`她答应了一件事：${promise.claim}`);
+        }
+      }
+    }
+  }
+
   const screenOn = () => config.screen?.enabled === true;
   const screenTtl = () => Math.max(60e3, Number(config.screen?.ttlMinutes ?? 5) * 60e3);
 
@@ -934,18 +975,22 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
    * 但会带上它是几点的，免得她拿早上的天气说下午的话。
    */
   const weatherOn = () => config.weather?.enabled === true;
+  // 查天气失败也要退避：失败一次后五分钟内不再重试，别让他每条消息都白等十几秒超时。
+  const WEATHER_RETRY_MS = 5 * 60e3;
 
   async function refreshWeather({ force = false } = {}) {
     const t = now();
     const cached = weatherStore.load();
     const place = placeOf(config.weather || {});
     if (!force && cached?.place === place.id && !isStale(cached, t)) return cached;
+    if (!force && cached?.failedAt && t - Number(cached.failedAt) < WEATHER_RETRY_MS) return cached;
     try {
       const w = await fetchWeather({ place, fetchImpl, now });
       weatherStore.save(w);
       return w;
     } catch (e) {
       log.warn?.(`天气没查成：${e.message}`);
+      try { weatherStore.save({ ...cached, failedAt: t }); } catch { /* 记失败时间失败就算了 */ }
       return cached;
     }
   }
@@ -1691,14 +1736,19 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const list = await client.chapters(book.bookUrl);
       if (!list.length) return `（《${book.name}》的目录没拉下来。）`;
       if (what.kind === 'toc') {
-        const tail = list.slice(-10).map((c) => `${c.index + 1}. ${c.title}`).join('\n');
+        const tail = list.slice(-10).map((c) => `${numOfTitle(c.title) ?? c.index + 1}. ${c.title}`).join('\n');
         return `【你翻到的目录】《${book.name}》共 ${list.length} 章，最后十章：\n${tail}`;
       }
-      const ch = list.find((c) => c.index === what.index) || list[what.index];
-      if (!ch) return `（《${book.name}》没有第 ${what.index + 1} 章。）`;
+      // [书:第N章] 的 N 是章号，不是数组下标：有真实章号就按标题里的章号找（序章/缺章/重复章也不偏）。
+      const wantNum = what.index + 1;
+      const numbered = list.some((c) => numOfTitle(c.title) !== null);
+      let ch = list.find((c) => numOfTitle(c.title) === wantNum);
+      if (!ch && !numbered) ch = list.find((c) => c.index === what.index) || list[what.index];
+      if (!ch) return `（《${book.name}》没有第 ${wantNum} 章。）`;
+      const chNo = numOfTitle(ch.title) ?? wantNum;
       const body = await client.chapter(book.bookUrl, ch.index);
-      if (body.chars < 50) return `（第 ${ch.index + 1} 章正文取不到，应该是这条源坏了。）`;
-      return `【你翻回去看的一段】《${book.name}》第 ${ch.index + 1} 章「${ch.title}」\n${body.text.slice(0, READ_MAX_CHARS)}`;
+      if (body.chars < 50) return `（第 ${chNo} 章正文取不到，应该是这条源坏了。）`;
+      return `【你翻回去看的一段】《${book.name}》第 ${chNo} 章「${ch.title}」\n${body.text.slice(0, READ_MAX_CHARS)}`;
     } catch (e) {
       log.warn?.(`翻书没翻成：${e.message}`);
       wakeReader(now());
@@ -1777,8 +1827,12 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       }
       // 当前读到的那章要能聊：补上它的笔记（只补缺，不覆盖她已有的）。
       const cur = recentChapters(dataDir, book.bookUrl, 1)[0];
-      if (cur && Number(cur.index) === Number(st.index) && cur.digest && !String(st.lastNote || '').trim()) {
-        novelStore.save({ ...st, lastNote: cur.digest });
+      if (cur && cur.digest) {
+        // 回填跑了几分钟：写回前重读最新进度，不能用开跑时的旧快照盖掉这期间读的新章/新念头。
+        const latest = novelStore.load();
+        if (Number(cur.index) === Number(latest.index) && !String(latest.lastNote || '').trim()) {
+          novelStore.save({ ...latest, lastNote: cur.digest });
+        }
       }
       log.info?.(`读书档案回填：新增 ${added} 章，跳过 ${skipped}，失败 ${failed}（《${book.name}》）`);
       return { ok: true, added, skipped, failed, total: targets.length };
@@ -2345,11 +2399,12 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       if (hit.kind === 'shake') await sendShake(onebot, msg);
       else await sendPoke(onebot, msg);
     } catch (e) {
-      pokeStore.save({ ...state, nudgeFailAt: t });
+      pokeStore.save({ ...pokeStore.load(), nudgeFailAt: t });
       log.warn?.(`叫她一下没叫成（${hit.kind === 'shake' ? '窗口抖动' : '戳一戳'}）：${e.message}`);
       return null;
     }
-    pokeStore.save({ ...noteNudge({ state, now: t, kind: hit.kind }), nudgeFailAt: 0 });
+    // sendPoke 是异步的：期间心跳可能已经写了 leftOnRead 等账，保存前重读，别拿旧快照盖掉。
+    pokeStore.save({ ...noteNudge({ state: pokeStore.load(), now: t, kind: hit.kind }), nudgeFailAt: 0 });
     log.info?.(`叫她一下：${hit.kind === 'shake' ? '窗口抖动' : '戳一戳'}（${hit.why}）`);
     return hit.kind;
   }
@@ -2616,8 +2671,22 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       : pokeGate({ now: t, cfg, history: hist, state, mood: st.mood.v, emotion: st.emotion });
     if (!g.ok) return { poked: false, reason: g.reason };
     const open = g.open || openThread(hist);
+    // 六股劲儿里的最冲那一个：既给开口提示一句话，也真的决定先拿哪件事开口（以前只显示、不排序）。
+    const drives = computeDrives({
+      now: t, lastUserAt, loops: intentStore.load().loops,
+      novel: novelStore.load(), game: readGameState(), facts: factsStore.load(),
+      relation: st.relation, emotion: st.emotion,
+    });
+    const topDrive = Object.entries(drives).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
     // 这一次能拿出来的「没说完的事」：有话说这条路只拿它自己选的那几条。
-    const shown = route === 'share' ? (g.loops || []) : dueLoops(intentStore.load(), t).slice(0, 2);
+    let shown = route === 'share' ? (g.loops || []) : dueLoops(intentStore.load(), t).slice(0, 2);
+    if (route === 'share' && shown.length > 1) {
+      const aboutSelf = (l) => (['novel', 'game', 'bilibili'].includes(l.about) ? 1 : 0);
+      const prefer = topDrive === 'proud' || topDrive === 'share' ? aboutSelf
+        : topDrive === 'curious' ? (l) => (l.kind === 'ask' ? 1 : 0)
+          : topDrive === 'sulk' ? (l) => (l.kind === 'reply' ? 1 : 0) : () => 0;
+      shown = [...shown].sort((a, b) => prefer(b) - prefer(a) || b.weight - a.weight || b.createdAt - a.createdAt);
+    }
     const loopLines = intentsOn() ? promptLoopLines(shown, t) : [];
     const decisionsLog = (patch = {}) => {
       const cur = pokeStore.load();
@@ -2649,7 +2718,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       memory: memoryStore.load(),
       balance: Number.isFinite(Number(balance?.total)) ? Number(balance.total) : null,
       lowBalance: Number(config.budget?.lowBalance ?? LOW_BALANCE_CNY),
-      life: advance(lifeStore.load(), t),
+      // 传原始 life：advance() 会在到点时把 doing 清空，perceive 就永远看不到「刚做完事」。
+      life: lifeStore.load(),
       lastPictureAt: shots.reduce((m, r) => Math.max(m, Number(r.at) || 0), 0),
       // 她自己在看的书、她自己想出来的念头：也是「外面真的变了的事」，他安静时这是她的话题来源。
       novel: novelStore.load(),
@@ -2662,12 +2732,6 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const idle = g.active
       ? `他 ${g.idleMinutes} 分钟前还在跟你说话，说到一半停了`
       : `他已经 ${g.idleHours ?? Math.max(0, Math.round((t - lastUserAt) / 3600e3))} 小时没跟你说话了`;
-    // 六股劲儿里的最冲那一个：只用来排顺序和给一句话，不直接生成台词。
-    const drives = computeDrives({
-      now: t, lastUserAt, loops: intentStore.load().loops,
-      novel: novelStore.load(), game: readGameState(), facts: factsStore.load(),
-      relation: st.relation, emotion: st.emotion,
-    });
     const prompt = composePokePrompt({
       clock: clockText(t),
       // 在场时不能说「他已经 N 小时没跟你说话了」：他刚才还在，只是话停在半句上。
@@ -2783,18 +2847,22 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 说出口才算销账：她挑中的那条、以及话里顺带提到的别的账。
     if (sent) {
       if (wanted) intentStore.save(markSpoken(intentStore.load(), wanted.id, t));
-      const sp = intentsOn() ? detectSpoken(intentStore.load(), decided.message, t) : { state: null, spoken: [] };
-      if (sp.spoken.length) intentStore.save(sp.state);
+      noteSaidState(decided.message, t);
     }
     // 记住这次的开场白：下一次别用同一个由头（真机里两天三次「刚看了章书…」）。
     const openers = sent
       ? [...(withThought.recentOpeners || []), { at: t, text: String(decided.message).slice(0, 40) }].slice(-3)
       : (withThought.recentOpeners || []);
-    pokeStore.save(notePoked({
-      state: { ...withThought, recentOpeners: openers },
-      now: t, active: Boolean(g.active), night: g.night === true,
-      breaking: g.break === true, share: route === 'share',
-    }));
+    // 一条都没发出去不算「找过了」：不扣每日额度、不进冷却；只记下这次想过什么。
+    if (sent) {
+      pokeStore.save(notePoked({
+        state: { ...withThought, recentOpeners: openers },
+        now: t, active: Boolean(g.active), night: g.night === true,
+        breaking: g.break === true, share: route === 'share',
+      }));
+    } else {
+      pokeStore.save({ ...withThought, recentOpeners: openers });
+    }
     decisionsLog({
       action: 'speak', reason: decided.reason || '',
       loopId: wanted?.id || '', loopText: wanted?.text || '', sent,
@@ -2852,6 +2920,14 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   const enqueue = (fn) => {
     const run = queue.then(fn, fn);
     queue = run.catch(() => {});
+    return run;
+  };
+  // 她自己的背景活（日记、周自述、念头、说说、查评论、天气等）单独一条串行队列：
+  // 它们慢、爱调模型，不能排在他的消息前面；彼此仍串行，免得同一份状态被两个后台任务互相覆盖。
+  let bgQueue = Promise.resolve();
+  const runBg = (fn) => {
+    const run = bgQueue.then(fn, fn);
+    bgQueue = run.catch(() => {});
     return run;
   };
 
@@ -3290,12 +3366,13 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   async function handleEvent(ev) {
     inboundSeq += 1;
     const poke = normalizePoke(ev);
-    if (poke) return reactToPoke(poke);
+    // 戳一戳也调模型、也写会话历史：走同一条串行队列，别和正在回消息的那轮交错。
+    if (poke) return enqueue(() => reactToPoke(poke));
     const msg = normalizeMessage(ev);
     if (!msg || msg.kind !== 'private') return { ignored: 'not-private' };
     // 有的客户端把戳一戳当消息送过来（poke/shake 段，或只剩 QQ 的兜底文本）。
     const fromMsg = pokeFromMessage(msg);
-    if (fromMsg) return reactToPoke(fromMsg);
+    if (fromMsg) return enqueue(() => reactToPoke(fromMsg));
     // 空消息（某些客户端会发空段）不值得叫一次模型，也不该写进记忆。
     if (!msg.text.trim()) return { ignored: 'empty' };
     // 身份挡在**最前面**（在碰网络之前）：陌生人的私聊不该让视觉模型先看一眼再被拒，
@@ -3368,6 +3445,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const pace = batch.replyTo ? 0 : plan.delayMs;
     // 她可能留了 [表情:xx] / [不回] / [晚点回:20]：标记不能发给他，拆句之前就得剔掉。
     const act = parseActions(r.reply);
+    // 历史里只留她真说出口的正文：标记不能留成「她上一句说的是 [不回]」，也不能留成 `[续]`。
+    // 选「不回」时正文为空，这条 assistant 记录直接撤回（她确实一个字都没说）。
+    session.rewriteLastAssistant(act.text);
     const hisClip = String(msg.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
 
     // 她选了「不回」：这一轮什么都不发。这是她的决定，不是故障——留一条痕（面板可见），
@@ -3437,32 +3517,12 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const sticker = act.stickers.length
       ? (batch.replyTo ? (batch.replyTo.sticker(act.stickers[0]), act.stickers[0]) : await sendSticker(msg, act.stickers[0]))
       : null;
+    // 桌面窗把她发的表情也画成一行；不记进历史的话，关掉再打开这行就没了（和 QQ 共用同一本历史）。
+    if (batch.replyTo && sticker) session.note(`（表情：${sticker}）`, { at: now() });
 
     // 她说的话要落回状态（2026-11-25）：去睡了就真的去睡；答应过的事有账；
     // 说出口的「没说完的事」要销账——说过一次就不再提。
-    if (act.text) {
-      const t1 = now();
-      if (rhythmOn()) {
-        const claim = parseRhythmClaim(act.text);
-        const applied = claim ? applyClaim(rhythmStore.load(), claim, t1, rhythmCfg()) : null;
-        if (applied) {
-          rhythmStore.save(applied);
-          log.info?.(`她说要去${claim.state === 'asleep' ? '睡' : '忙'}：${claim.state} 状态已记下`);
-        }
-      }
-      if (intentsOn()) {
-        const promise = parsePromise(act.text, t1);
-        if (promise) {
-          const l = promiseLoop(promise, { now: t1 });
-          if (l) {
-            intentStore.save(addLoopCapped(intentStore.load(), l));
-            log.info?.(`她答应了一件事：${promise.claim}`);
-          }
-        }
-        const sp = detectSpoken(intentStore.load(), act.text, t1);
-        if (sp.spoken.length) intentStore.save(sp.state);
-      }
-    }
+    if (act.text) noteSaidState(act.text, now());
     pendingQuestions = leftoverQuestions(asked);
     const turnEnd = now();
     recallLines = ''; // 原话只活这一轮：下一轮要么重新翻，要么没有
@@ -3499,7 +3559,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       let raw = '';
       try { raw = await session.continue(continueNote(failures)); }
       catch (e) { log.warn?.(`她接着讲没讲成：${e.message}`); break; }
-      if (interrupted()) break;
+      // 从 session.continue 写进历史那一刻起，这条就得有人收尾：被打断/没发出去就撤回，
+      // 不能让她「说过」一段他从来没收到的话（以前 [续] 被打断后正文留在 session.json 里）。
+      if (interrupted()) { session.rewriteLastAssistant(''); break; }
       let next = parseActions(raw);
       // 接着讲时写的 [查:]/[书:]/[忆:] 以前被剥掉就丢了：和第一轮一样，查完带材料重答这一段，
       // 发出去的是重答的那版。只重答一次——接着讲本来就是配角，不能在这里连查三轮。
@@ -3509,19 +3571,27 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         if (material) {
           try {
             const again = await session.retry(`${continueNote(failures)}\n${material}`);
-            if (interrupted()) break;
+            if (interrupted()) { session.rewriteLastAssistant(''); break; }
             const revised = parseActions(again);
             if (revised.text || revised.stickers.length) next = revised;
           } catch (e) { log.warn?.(`接着讲时查完重答没成：${e.message}`); }
         }
       }
+      if (interrupted()) { session.rewriteLastAssistant(''); break; }
+      session.rewriteLastAssistant(next.text);
       if (!next.text && !next.stickers.length) break;
       if (next.text) appendTranscript(dataDir, { at: now(), role: 'assistant', text: next.text });
+      const beforeSent = sent;
       for (const part of splitReply(next.text)) {
         if (interrupted()) break;
         await deliverPart(part);
       }
-      if (next.text) companion.noteSpoke(next.text);
+      // 被打断且一句都没来得及发：这段没说过，撤回；发送失败不算「没说」，留着由 deliveryNote 说明。
+      if (interrupted() && sent === beforeSent) { session.rewriteLastAssistant(''); break; }
+      if (next.text) {
+        companion.noteSpoke(next.text);
+        noteSaidState(next.text, now());
+      }
       if (next.stickers.length) {
         try {
           if (batch.replyTo) batch.replyTo.sticker(next.stickers[0]);
@@ -3538,12 +3608,23 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     return { ...r, sent, plan, sticker, continued, merged: batch.texts.length, failed: failures };
   }
 
-  const saveConfig = (patch = {}) => {    const before = { onebot: { ...(config.onebot || {}) }, enabled: config.enabled };
-    Object.assign(config, patch);
-    if (patch.onebot) config.onebot = { ...before.onebot, ...patch.onebot };
-    writeFileSync(configFile, JSON.stringify(config, null, 2));
+  const saveConfig = (patch = {}) => {
+    const before = { onebot: { ...(config.onebot || {}) }, enabled: config.enabled };
+    // 磁盘上的 config.json 可能被手工改过：以它为底叠本次补丁，再走 tmp→rename 原子写。
+    // 以前直接拿内存里的旧 config 整份覆盖：面板只改一项，手改的其他配置全被冲回旧值。
+    let disk = config;
+    try {
+      const raw = JSON.parse(readFileSync(configFile, 'utf8'));
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) disk = mergeConfig(structuredClone(DEFAULT_CONFIG), raw);
+    } catch { /* 磁盘读不了就以内存为准 */ }
+    const next = mergeConfig(disk, patch);
+    const tmp = `${configFile}.tmp`;
+    writeFileSync(tmp, JSON.stringify(next, null, 2));
+    renameSync(tmp, configFile);
+    for (const key of Object.keys(config)) if (!(key in next)) delete config[key];
+    Object.assign(config, next);
     // 连接参数变了就重连、总开关变了就起停——否则"保存成功"只是一句空话。
-    const connChanged = ['httpUrl', 'wsUrl', 'token'].some((k) => (before.onebot[k] || '') !== (config.onebot?.[k] || ''));
+    const connChanged = ['httpUrl', 'wsUrl', 'token', 'wsToken'].some((k) => (before.onebot[k] || '') !== (config.onebot?.[k] || ''));
     if (connChanged || before.enabled !== config.enabled) {
       if (config.enabled && config.onebot?.wsUrl) onebot.restart();
       else onebot.stop();
@@ -3593,7 +3674,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
    * 该不该发一条说说。取数 → 纯函数判定 → 让她写 → 发出去。
    * 判定规则在 qzone-post.js，这里只管真实数据从哪来、以及落盘。
    */
-  async function evaluatePost({ force = false } = {}) {
+  async function evaluatePost({ force = false, dryRun = false } = {}) {
+    // 公开发说说默认关：没在配置里写 qzone.enabled=true 就不往外发（面板的「测一下」只判不发）。
+    if (!dryRun && config.qzone?.enabled !== true) return { post: false, reason: '空间没开（config.qzone.enabled 不是 true）' };
     const t = now();
     const qz = qzoneStore.load();
     // 睡着/在外不会发公开说说（她不在）。
@@ -3641,6 +3724,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     if (force) events.push({ kind: 'mood', magnitude: 1 }); // 面板上的「测一下」：走同一条判定链，只补一个信号
 
     const verdict = decidePost(qz, events, t);
+    // 面板的 ?qztest=1 只做「现在会不会发」的判定，不调模型、不公开发、不推基线（GET 不该有公开发布的副作用）。
+    if (dryRun) return { ...verdict, dryRun: true };
     // 不管发不发，基线都要往前推，否则同一段变化会被反复算成「新事件」。
     const base = { ...qz, lastRelation: { ...(st.relation || {}) }, lastSnapAt, absenceSeenAt: bootAt };
     if (!verdict.post) { qzoneStore.save({ ...base, lastDecision: { at: t, reason: verdict.reason } }); return verdict; }
@@ -3689,6 +3774,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
    *   - 见过的 comment_id 一律记下，不管回没回——Maizone 的已知 bug 就是重复评论
    */
   async function refreshQzoneComments({ force = false } = {}) {
+    if (config.qzone?.enabled !== true) return { checked: 0, replied: 0, reason: '空间没开（config.qzone.enabled 不是 true）' };
     const qz = qzoneStore.load();
     // 睡着/在外不会去刷空间回评论。
     if (rhythmOn() && rhythmStore.load().state !== 'awake') return { checked: 0, replied: 0, reason: '她在睡/不在' };
@@ -3761,6 +3847,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
    * 吵完架静下来不叫被晾，那叫冷处理：情绪是「被凶」或心情太低就不算。
    */
   function noteLeftOnRead(t) {
+    // 她说去睡了/去忙了：没人接是在睡觉，不是被晾。睡着时不该涨这份委屈。
+    if (rhythmOn() && rhythmStore.load().state !== 'awake') return false;
     const cfg = { ...PROACTIVE_DEFAULTS, ...(config.proactive || {}) };
     const w = waitingState({ now: t, history: session.snapshot().history, cfg });
     if (w.stage !== 'ignored') return false;                  // 20 分钟到 12 小时之间才算；太久了是她自己放下了
@@ -3808,31 +3896,36 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     if (lastTickAt && t - lastTickAt > 20 * 60e3) frozen = { awakeAt: t, lastBefore: lastTickAt };
     lastTickAt = t;
     try { aliveStore.save({ at: t }); } catch (e) { log.warn?.(`记活着的时刻失败：${e.message}`); }
+    const jobs = [];
+    // 调模型/联网的后台活走 bgQueue：他的消息永远不用排在日记、周自述、说说后面。
+    const bg = (fn, what) => { jobs.push(runBg(fn).catch((e) => log.warn?.(`${what}：${e.message}`))); };
     // 她心里还没完成的事：清过期、认没做到的账、核销做完的、派生跨天目标、到点自己醒。
     // 纯计算不调模型，所以放在最前面，别的任务读到的是更新过的账。
-    enqueue(refreshIntents).catch((e) => log.warn?.(`意图维护出错：${e.message}`));
+    jobs.push(enqueue(refreshIntents).catch((e) => log.warn?.(`意图维护出错：${e.message}`)));
     // 每天一次「今天想干点什么」（默认关；开了才多这一次小调用）。
-    enqueue(refreshDailyPlan).catch((e) => log.warn?.(`定今天的计划出错：${e.message}`));
+    bg(refreshDailyPlan, '定今天的计划出错');
     // 她自己的时间：到点就重新决定在干什么，跟她要不要主动搭话无关。
-    enqueue(refreshLife).catch((e) => log.warn?.(`她的当下出错：${e.message}`));
-    enqueue(refreshDiary).catch((e) => log.warn?.(`日记没写成：${e.message}`));
+    bg(refreshLife, '她的当下出错');
+    bg(refreshDiary, '日记没写成');
     // 每周自述：漏了这一行，那句「我最近」写到过期就再也不出现（14 天 TTL）。
-    enqueue(refreshInsights).catch((e) => log.warn?.(`周自述出错：${e.message}`));
-    enqueue(refreshBalance).catch((e) => log.warn?.(`查余额出错：${e.message}`));
-    enqueue(refreshPerception).catch((e) => log.warn?.(`图片清理出错：${e.message}`));
+    bg(refreshInsights, '周自述出错');
+    bg(refreshBalance, '查余额出错');
+    jobs.push(enqueue(refreshPerception).catch((e) => log.warn?.(`图片清理出错：${e.message}`)));
     // 启动时没拉到表情名单（网关还没起来就失败过）：心跳里补，拉到了就不再调。
-    if (!facesReady) enqueue(ensureFaceNames).catch((e) => log.warn?.(`补拉表情名单出错：${e.message}`));
+    if (!facesReady) bg(ensureFaceNames, '补拉表情名单出错');
+    // 她说了话没人接：给她一个很轻的「被晾」，只改语气；每一句没回最多一次，一天最多两次。
+    // 放在 decideIntent 之前：她要是正着急戳他，就别同时再记一笔「被晾」。
+    try { noteLeftOnRead(t); } catch (e) { log.warn?.(`记被晾失败：${e.message}`); }
     // 她自己的时间：一轮只做一件事（先看他，再决定看书还是玩游戏）——以前是几条通道各跑各的。
     decideIntent().catch((e) => log.warn?.(`她自己的时间出错：${e.message}`));
     // 每天最多一次的「想一想」：从真反应里长出她自己的念头。十秒钟的内心活动，不占她的时间。
     novelLock(thinkIfBored).catch((e) => log.warn?.(`想一想出错：${e.message}`));
-    // 她说了话没人接：给她一个很轻的「被晾」，只改语气；每一句没回最多一次，一天最多两次。
-    try { noteLeftOnRead(t); } catch (e) { log.warn?.(`记被晾失败：${e.message}`); }
     // 念头：这一阵她情绪有没有上来、之前那个念头平复了没有。十分钟一次够细了。
-    enqueue(refreshImpulse).catch((e) => log.warn?.(`念头出错：${e.message}`));
-    enqueue(evaluatePost).catch((e) => log.warn?.(`空间判定出错：${e.message}`));
-    enqueue(refreshQzoneComments).catch((e) => log.warn?.(`查评论出错：${e.message}`));
-    if (weatherOn()) enqueue(refreshWeather).catch((e) => log.warn?.(`查天气出错：${e.message}`));
+    bg(refreshImpulse, '念头出错');
+    bg(evaluatePost, '空间判定出错');
+    bg(refreshQzoneComments, '查评论出错');
+    if (weatherOn()) bg(refreshWeather, '查天气出错');
+    await Promise.all(jobs);
   }
 
   if (typeof ctx.effect === 'function') {
@@ -3953,6 +4046,25 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 字节闸只是抗暴力，不是长度口径：真正的截断在 deskBatch 里按 4000 字符算
     // （4000 汉字 × 3 B + JSON 外壳 ≈ 12 KB，留 4 KB 余量到 16 KiB）。
     const DESK_BODY_MAX = 16 * 1024;
+    // 面板的 /persona、/config 写入口也必须有上限：以前 req.on('data') 无上限拼接，谁都能把内存塞爆。
+    const ROUTE_BODY_MAX = 256 * 1024;
+    const readRouteBody = (req, max = ROUTE_BODY_MAX) => new Promise((resolve, reject) => {
+      if (String(req?.method || 'GET').toUpperCase() !== 'POST') return reject(new Error('只接受 POST'));
+      let size = 0;
+      let tooBig = false;
+      const chunks = [];
+      req.on?.('data', (c) => {
+        const buf = Buffer.isBuffer(c) ? c : Buffer.from(String(c));
+        size += buf.length;
+        if (size > max) { tooBig = true; return; }
+        chunks.push(buf);
+      });
+      req.on?.('end', () => {
+        if (tooBig) return reject(new Error('太长'));
+        resolve(Buffer.concat(chunks).toString('utf8'));
+      });
+      req.on?.('error', () => reject(new Error('读请求失败')));
+    });
     const readDeskBody = (req) => new Promise((resolve, reject) => {
       // 写路由的两道闸：跨站在外面挡，格式和大小在这里挡。
       if (String(req?.method || 'GET').toUpperCase() !== 'POST') return reject(new Error('只接受 POST'));
@@ -3979,6 +4091,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       const parts = [];
       let sticker = null;
       const replyTo = { text: (p) => { parts.push(p); }, sticker: (id) => { sticker = sticker || id; } };
+      // 先把还在 3 秒合并窗口里等着的 QQ 消息冲出去并等它排完：桌面回合不能插到前面去。
+      try { await mailbox.flush(); } catch { /* 前面那轮失败也不能挡住小窗 */ }
       const batch = deskBatch({ text, ownerQQ: config.ownerQQ, at: now(), inboundSeq: (inboundSeq += 1) });
       let r;
       try { r = await enqueue(() => processBatch({ ...batch, replyTo })); }
@@ -4128,12 +4242,22 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           }
         }
       }
-      if (qzTest) await evaluatePost({ force: true });
-      if (qzCheck) await refreshQzoneComments({ force: true });
+      if (qzTest) {
+        const r = await evaluatePost({ force: true, dryRun: true });
+        panelNote = r.post ? `试判：现在会发（${r.reason}）；只判定，没有真发` : `试判：现在不发（${r.reason}）`;
+      }
+      if (qzCheck) {
+        const r = await runBg(() => refreshQzoneComments({ force: true }));
+        panelNote = r?.reason ? `查评论：${r.reason}` : `查评论：看了 ${r.checked} 条，回了 ${r.replied} 条`;
+      }
       // 让她现在去刷一会 B 站：不阻塞面板（一场可能几十分钟），结果看日志和 bilibili.json。
       if (biliTest) {
-        enqueue(() => playBilibiliIfBored());
-        panelNote = '让她刷 B 站去了（看日志 / bilibili.json）';
+        if (config.bilibili?.enabled !== true) panelNote = 'B 站没开：先把 config.bilibili.enabled 改成 true';
+        else if (rhythmOn() && rhythmStore.load().state !== 'awake') panelNote = '她这会儿在睡/不在，醒了才会刷';
+        else {
+          enqueue(() => playBilibiliIfBored());
+          panelNote = '让她刷 B 站去了（看日志 / bilibili.json）';
+        }
       }
       // 让她现在试玩一局指定游戏（调试用，跳过「该不该玩」的闸门）：看 game.json / game-debug.json。
       if (gameTest) {
@@ -4151,13 +4275,18 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         enqueue(() => novelFill({ n }));
         panelNote = `正在回填最近 ${n} 章读书档案（看日志）`;
       }
-      // 发图自检：?sendimg=<网络地址 或 本机路径>。发一张给她自己看看通不通。
+      // 发图自检：?sendimg=<网络图片地址>。只收 http(s)——以前能填本机路径，等于把任意 ≤5MB
+      // 的本机文件读出来发给他（配上可改的 httpUrl 就是一条外带链）。
       if (sendImg) {
-        try {
-          await sendImage(onebot, { kind: 'private', userId: String(config.ownerQQ), chatId: `private:${config.ownerQQ}` }, sendImg);
-          log.info?.(`发图自检：已发 ${sendImg.slice(0, 80)}`);
-        } catch (e) {
-          log.warn?.(`发图自检失败：${e.message}`);
+        if (!/^https?:\/\/[^\s]+$/i.test(String(sendImg).trim())) {
+          panelNote = '发图自检只接受 http(s) 网络图片地址（不读本机路径）';
+        } else {
+          try {
+            await sendImage(onebot, { kind: 'private', userId: String(config.ownerQQ), chatId: `private:${config.ownerQQ}` }, String(sendImg).trim());
+            log.info?.(`发图自检：已发 ${String(sendImg).slice(0, 80)}`);
+          } catch (e) {
+            log.warn?.(`发图自检失败：${e.message}`);
+          }
         }
       }
       if (qzDelete) {
@@ -4215,54 +4344,46 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           ownerQQ: config.ownerQQ,
           persona: config.persona,
           screen: { enabled: config.screen?.enabled === true },
-          onebot: { wsUrl: config.onebot?.wsUrl, httpUrl: config.onebot?.httpUrl, token: Boolean(config.onebot?.token) },
+          onebot: {
+            wsUrl: config.onebot?.wsUrl, httpUrl: config.onebot?.httpUrl,
+            token: Boolean(config.onebot?.token), wsToken: Boolean(config.onebot?.wsToken),
+          },
         },
         now: now(),
       });
     }, { html: true });
 
-    route('/persona', (req) => {
+    route('/persona', async (req) => {
       if (req?.method === 'POST') {
         if (!sameSiteOnly(req)) return { ok: false, message: '跨站请求被拒绝' };
-        let raw = '';
-        req.on?.('data', (c) => { raw += c; });
-        return new Promise((resolve) => {
-          req.on?.('end', () => {
-            try {
-              const body = JSON.parse(raw || '{}');
-              const name = personaNameOf(body.name || config.persona);
-              if (typeof body.text === 'string') writePersona(personaDir, name, body.text);
-              if (body.name) saveConfig({ persona: name });
-              resolve({ ok: true, persona: personaText(personaDir, config.persona) });
-            } catch (e) { resolve({ ok: false, message: e.message }); }
-          });
-        });
+        try {
+          const raw = await readRouteBody(req);
+          const body = JSON.parse(raw || '{}');
+          const name = personaNameOf(body.name || config.persona);
+          if (typeof body.text === 'string') writePersona(personaDir, name, body.text);
+          if (body.name) saveConfig({ persona: name });
+          return { ok: true, persona: personaText(personaDir, config.persona) };
+        } catch (e) { return { ok: false, message: e.message }; }
       }
       return { ok: true, list: listPersonas(personaDir), current: config.persona, persona: personaText(personaDir, config.persona) };
     });
 
-    route('/config', (req) => {
+    route('/config', async (req) => {
       if (req?.method === 'POST') {
         if (!sameSiteOnly(req)) return { ok: false, message: '跨站请求被拒绝' };
-        let raw = '';
-        req.on?.('data', (c) => { raw += c; });
-        return new Promise((resolve) => {
-          req.on?.('end', () => {
-            try {
-              const urlencoded = String(req.headers?.['content-type'] || '').includes('urlencoded');
-              const body = urlencoded ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw || '{}');
-              saveConfig(configPatch(body, urlencoded));
-              // 从面板表单提交回来的人应该看到一句人话 + 回程链接，不是一坨 JSON。
-              if (urlencoded) {
-                resolve({ __html: '<!doctype html><meta charset="utf-8"><body style="font:14px system-ui;padding:24px">'
-                  + '<p>已保存。网关会在连接参数变化时自动重连。</p>'
-                  + `<p><a href="${PREFIX}/panel">返回面板</a></p></body>` });
-                return;
-              }
-              resolve({ ok: true, config: publicConfig(config) });
-            } catch (e) { resolve({ ok: false, message: e.message }); }
-          });
-        });
+        try {
+          const raw = await readRouteBody(req);
+          const urlencoded = String(req.headers?.['content-type'] || '').includes('urlencoded');
+          const body = urlencoded ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw || '{}');
+          saveConfig(configPatch(body, urlencoded));
+          // 从面板表单提交回来的人应该看到一句人话 + 回程链接，不是一坨 JSON。
+          if (urlencoded) {
+            return { __html: '<!doctype html><meta charset="utf-8"><body style="font:14px system-ui;padding:24px">'
+              + '<p>已保存。网关会在连接参数变化时自动重连。</p>'
+              + `<p><a href="${PREFIX}/panel">返回面板</a></p></body>` };
+          }
+          return { ok: true, config: publicConfig(config) };
+        } catch (e) { return { ok: false, message: e.message }; }
       }
       return { ok: true, config: publicConfig(config) };
     });
@@ -4287,12 +4408,19 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
 function loadConfig(file, log) {
   try {
     if (!existsSync(file)) {
-      writeFileSync(file, JSON.stringify(DEFAULT_CONFIG, null, 2));
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = `${file}.tmp`;
+      writeFileSync(tmp, JSON.stringify(DEFAULT_CONFIG, null, 2));
+      renameSync(tmp, file);
       return structuredClone(DEFAULT_CONFIG);
     }
-    return mergeConfig(structuredClone(DEFAULT_CONFIG), JSON.parse(readFileSync(file, 'utf8')));
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('配置不是 JSON 对象');
+    return mergeConfig(structuredClone(DEFAULT_CONFIG), parsed);
   } catch (e) {
-    log.warn?.('配置读取失败，用默认值：' + e.message);
+    // 坏配置先改名留证，别默默重置成默认——里面可能还手写着别的设置。
+    try { if (existsSync(file)) renameSync(file, `${file}.corrupt-${Date.now()}`); } catch { /* 留证失败也继续 */ }
+    log.warn?.('配置读取失败，已备份坏文件并用默认值：' + e.message);
     return structuredClone(DEFAULT_CONFIG);
   }
 }
@@ -4300,7 +4428,7 @@ function loadConfig(file, log) {
 /** 嵌套对象按层合并：用户只写 ownerQQ 时，onebot 的默认地址不能被整块抹掉。 */
 export function mergeConfig(base, patch) {
   const out = { ...base, ...(patch || {}) };
-  for (const key of ['onebot', 'model', 'session', 'memory', 'proactive', 'urgent', 'pokeReply', 'impulse', 'intents', 'rhythm', 'budget', 'weather', 'search', 'video', 'transcript', 'screen', 'novel', 'game']) {
+  for (const key of ['onebot', 'model', 'session', 'memory', 'proactive', 'urgent', 'pokeReply', 'impulse', 'intents', 'rhythm', 'budget', 'weather', 'search', 'video', 'transcript', 'screen', 'novel', 'game', 'qzone']) {
     if (patch?.[key] && typeof patch[key] === 'object') out[key] = { ...(base?.[key] || {}), ...patch[key] };
   }
   return out;
@@ -4337,7 +4465,7 @@ export function configPatch(body = {}, urlencoded = false) {
     ? {
       ownerQQ: body.ownerQQ,
       persona: body.persona,
-      onebot: { wsUrl: body.wsUrl, httpUrl: body.httpUrl, token: body.token },
+      onebot: { wsUrl: body.wsUrl, httpUrl: body.httpUrl, token: body.token, wsToken: body.wsToken },
       // 下拉框：空选项 = 不改（和「留空不改」同一条规矩）。
       screen: body.screen === undefined || String(body.screen).trim() === ''
         ? undefined
@@ -4349,12 +4477,12 @@ export function configPatch(body = {}, urlencoded = false) {
   if (src.persona !== undefined && String(src.persona).trim()) patch.persona = personaNameOf(src.persona);
   if (src.screen && typeof src.screen === 'object') patch.screen = src.screen;
   const onebot = {};
-  for (const key of ['wsUrl', 'httpUrl', 'token']) {
+  for (const key of ['wsUrl', 'httpUrl', 'token', 'wsToken']) {
     const value = src.onebot?.[key];
     if (value !== undefined && String(value).trim()) onebot[key] = String(value).trim();
   }
   if (Object.keys(onebot).length) patch.onebot = onebot;
-  for (const key of ['model', 'session', 'proactive', 'budget']) {
+  for (const key of ['model', 'session', 'proactive', 'budget', 'qzone']) {
     if (src[key] && typeof src[key] === 'object') patch[key] = src[key];
   }
   return patch;
@@ -4411,9 +4539,3 @@ export function endpointOf(config) {
     wsToken: config?.onebot?.wsToken || '',
   };
 }
-
-
-
-
-
-

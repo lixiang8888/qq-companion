@@ -29,15 +29,29 @@ export function historyOf(history = [], limit = 40) {
   const out = [];
   for (const m of (Array.isArray(history) ? history : [])) {
     const role = m?.role === 'assistant' ? 'assistant' : 'user';
-    const raw = String(m?.text ?? '');
-    // 历史是拿来看的，不是拿去发的：splitReply 默认按 QQ 的 300 字/4 条口径切，
-    // 套到历史会把一条长转发拆得看不出原样（窗口里应当照原样显示）。
+    // 他看到的应该是他自己打的那句话：图注、引用回查的前缀是给模型看的内部标注，不属于聊天内容。
+    const raw = role === 'assistant' ? String(m?.text ?? '') : visibleUserText(m?.text);
+    // 和在线发了什么保持一致：在线用 splitReply 默认口径拆成几条气泡，重开历史也必须拆成同样几条，
+    // 否则长消息一关一开气泡数就变了。
     const texts = role === 'assistant'
-      ? splitReply(parseActions(raw).text, { max: Infinity, maxChars: Infinity })
+      ? splitReply(parseActions(raw).text)
       : (raw.trim() ? [raw] : []);
     if (!texts.length) continue;
     out.push({ role, texts, at: Number(m?.at) || 0 });
   }
   // 先丢空条目再取最后 limit 条：窗口要的是「最后 40 条看得见的」，不是「最后 40 条里挑看得见的」。
   return out.slice(-max);
+}
+
+/** 聊天窗里显示的他那句话：剥掉 withImageText/withVideoText 注和「他在回复…」前缀。 */
+export function visibleUserText(text) {
+  return String(text ?? '')
+    .replace(/^\[他是在回复「[^」]*」\]\s*/gmu, '')
+    .replace(/（你看了一眼他(?:刚发来的|转发来的第 \d+ 张)图：[\s\S]*?知道就行，别复述）/g, '')
+    .replace(/（他发的表情叫「[^」]*」，[^）]*）/g, '')
+    .replace(/（他发了一张图，[^）]*）/g, '')
+    .replace(/（这一共 \d+ 张图，你一张都没看到——别猜）/g, '')
+    .replace(/（这一轮一共 \d+ 张图，你只看了前 \d+ 张，剩下 \d+ 张没看——别当成全看过了）/g, '')
+    .replace(/（他发来一段(?:视频|视频[^）]*)…?[^）]*）/g, '')
+    .trim();
 }

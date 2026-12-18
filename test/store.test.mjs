@@ -53,3 +53,14 @@ test('没有 .tmp 残留', () => {
   s.save({ a: 1 });
   assert.deepEqual(readdirSync(d), ['x.json']);
 });
+
+test('主文件坏了先恢复 .bak，不直接重置丢数据', () => {
+  const d = dir();
+  const file = join(d, 'memory.json');
+  writeFileSync(join(d, 'memory.json.bak'), JSON.stringify({ records: [{ text: '重要的事' }] }));
+  writeFileSync(file, '{ broken half');
+  const s = createJsonStore(file, { defaults: () => ({ records: [] }) });
+  assert.deepEqual(s.load().records, [{ text: '重要的事' }]);
+  assert.ok(readdirSync(d).some((n) => n.startsWith('memory.json.corrupt-')), '坏文件改名留证');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).records, [{ text: '重要的事' }], '主文件已恢复');
+});

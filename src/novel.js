@@ -230,12 +230,13 @@ export function chapterNotePrompt({ bookName = '', title = '', text = '', lore =
   ].join('\n');
 }
 
-const RE_BIG = /\[大事件\s*[:：]\s*([^\n\]]{1,80})/;
-const RE_REPORT_CHAPTER = /\[本章\s*[:：]\s*([^\n\]]{1,400})/;
-const RE_PLOT = /\[情节\s*[:：]\s*([^\n\]]{1,200})/;
-const RE_ARC = /\[事件进展\s*[:：]\s*([^\n\]]{1,320})/;
-const RE_CHAR = /\[人物\s*[:：]\s*([^\n\]]{1,240})/g;
-const RE_REPORT_TAGS = /\[(?:大事件|本章|情节|人物|事件进展)[^\]]*\]/g;
+const RE_BIG = /\[大事件\s*[:：]\s*([^\n\[\]]{1,80})/;
+const RE_REPORT_CHAPTER = /\[本章\s*[:：]\s*([^\n\[\]]{1,400})/;
+const RE_PLOT = /\[情节\s*[:：]\s*([^\n\[\]]{1,200})/;
+const RE_ARC = /\[事件进展\s*[:：]\s*([^\n\[\]]{1,320})/;
+const RE_CHAR = /\[人物\s*[:：]\s*([^\n\[\]]{1,240})/g;
+// 闭合和没闭合的报告标签都要剥掉：没闭合的截到行尾/下一个标签为止，别把「[本章:…」留在感想里。
+const RE_REPORT_TAGS = /\[(?:大事件|本章|情节|人物|事件进展)[^\n\]]*\]?/g;
 const RE_ANY_OPEN = /\[[^\]]*$/;
 
 /**
@@ -346,6 +347,11 @@ export function parseBookLookup(spec) {
     if (keyword) return { kind: 'search', keyword };
   }
   if (/目录|章节|更新|最新|到哪|多少章/.test(s)) return { kind: 'toc' };
+  const cn = /第\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千]{1,8})\s*[章节回]/.exec(s);
+  if (cn) {
+    const n = numOfTitle(cn[0]);
+    if (n && n > 0) return { kind: 'chapter', index: n - 1 };
+  }
   const m = /(\d{1,5})/.exec(s);
   if (m) return { kind: 'chapter', index: Math.max(0, Number(m[1]) - 1) };
   return null;
@@ -412,7 +418,13 @@ export function novelLine(state, now = 0) {
   if (!name || !at) return '';
   const hours = Math.round((now - at) / 3600e3);
   const when = hours < 1 ? '刚才' : hours < 24 ? `${hours} 小时前` : `${Math.round(hours / 24)} 天前`;
-  const where = state.title ? `第 ${Number(state.index) + 1} 章「${state.title}」` : `第 ${Number(state.index) + 1} 章`;
+  // 章号优先取标题里的真章号（中文数字也算）：序号 600 的「第五百九十一章」不是第 601 章，
+  // 序章/缺章的书更不能拿数组下标当章号。
+  const title = String(state.title || '').trim();
+  const realNum = title ? numOfTitle(title) : null;
+  const num = realNum ?? (Number.isFinite(Number(state.lastNum)) && Number(state.lastNum) > 0 ? Number(state.lastNum) : Number(state.index) + 1);
+  const cleanTitle = realNum ? title.replace(/^\s*第\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千]{1,8})\s*[章节回]\s*/, '').trim() : title;
+  const where = cleanTitle ? `第 ${num} 章「${cleanTitle}」` : `第 ${num} 章`;
   const thought = String(state.thought || '').trim();
   // 这一章发生了什么（她读的时候自己记的）：有就带上，聊天才聊得进剧情。
   const note = String(state.lastNote || '').trim();

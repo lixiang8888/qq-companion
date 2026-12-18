@@ -38,7 +38,7 @@
 
 ## 安装（已按官方文档核实）
 
-DSH 侧栏 **Plugins → Add plugin** → 填绝对路径 `D:\大烧货\工作区\qq-companion`。
+DSH 侧栏 **Plugins → Add plugin** → 填绝对路径 `<仓库目录>`。
 
 依据 `dsh-plugin-manager` 的 README：`inspect(spec)` 接受绝对路径（读它的 `package.json`），
 `installBundle` 接受路径 / tarball / git / 注册表；`link:` 只对 Source Web 与开发版 Desktop 提供，
@@ -204,10 +204,10 @@ model messages=3 system=true persona=true
 以前这条只能等你装。现在可以在工作区里造一个临时 profile 跑通整条链：
 
 ```powershell
-$dsh = 'D:\大烧货\resources\runtime\cli\bin\dsh.cmd'
-$env:DSH_HOME = 'D:\大烧货\工作区\.dsh-scratch'          # 关键：DSH_HOME 指到工作区里
+$dsh = '<DSH 安装目录>\runtime\cli\bin\dsh.cmd'
+$env:DSH_HOME = '<工作区>\.dsh-scratch'          # 关键：DSH_HOME 指到工作区里
 & $dsh --profile scratch --from-default-profile web --dump-config   # 建 profile
-& $dsh plugin --profile scratch add 'file:D:\大烧货\工作区\qq-companion'
+& $dsh plugin --profile scratch add 'file:<仓库目录>'
 & $dsh --profile scratch --dump-config | Select-String qq-companion  # 确认 patch 行进来了
 & $dsh --profile scratch --no-open                                   # 真启动，端口 3080
 ```
@@ -228,7 +228,7 @@ $env:DSH_HOME = 'D:\大烧货\工作区\.dsh-scratch'          # 关键：DSH_HO
 假 OneBot HTTP（记录插件发来的消息）、假 OneBot WebSocket（握手后推两条私聊）。
 
 ```powershell
-$env:DSH_HOME = 'D:\大烧货\工作区\.dsh-scratch'
+$env:DSH_HOME = '<工作区>\.dsh-scratch'
 node scripts/mock-stack.mjs                                          # 18080 / 13000 / 13001
 # 另开一个窗口：
 $env:DEEPSEEK_API_KEY='dummy-key'; $env:DEEPSEEK_BASE_URL='http://127.0.0.1:18080'

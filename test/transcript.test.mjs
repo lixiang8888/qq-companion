@@ -109,3 +109,11 @@ test('原话太长要截断：不能一句话吃掉整个上下文预算', () =>
   assert.ok(line.includes('…'));
   assert.ok(line.length < 200);
 });
+
+test('归档落盘脱敏：聊天里贴的密钥不原文写进 transcript', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqc-tr-secret-'));
+  appendTranscript(dir, { at: NOW, role: 'user', text: '我的 token 是 sk-supersecret12345' });
+  const rows = readTranscript(dir, { now: NOW, months: 1 });
+  assert.doesNotMatch(JSON.stringify(rows), /sk-supersecret12345/);
+  assert.match(rows[0].text, /密钥已隐藏/);
+});

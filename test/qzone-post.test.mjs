@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ENTER, EXIT, MIN_GAP_MS, SAME_KIND_MS, dayKeyOf, decidePost, notePosted, weighEvent } from '../src/qzone-post.js';
+import { ENTER, EXIT, MIN_GAP_MS, SAME_KIND_MS, dayKeyOf, decidePost, notePosted, parseCommentReply, parsePostReply, weighEvent } from '../src/qzone-post.js';
 
 const H = 3600e3;
 const T0 = new Date(2026, 10, 5, 20, 0).getTime(); // 2026-11-05 20:00 本地
@@ -101,4 +101,12 @@ test('日常：一天一条，刚发过就不再来', () => {
   const after = notePosted({}, { kind: 'daily', at: T0 });
   assert.equal(decidePost(after, [{ kind: 'daily', magnitude: 1 }], T0 + H).post, false, '刚发过');
   assert.equal(decidePost(after, [{ kind: 'daily', magnitude: 1 }], T0 + 21 * H).post, true, '隔天够了间隔就能再发');
+});
+
+test('SKIP 后面跟解释也算不发：绝不把「SKIP。今天没什么…」当说说公开出去', () => {
+  assert.equal(parsePostReply('SKIP。今天没什么值得公开说的').skip, true);
+  assert.equal(parsePostReply('skip 今天没什么').skip, true);
+  assert.equal(parsePostReply('今天不想 SKIP 啊').skip, false, '正文里提到 SKIP 不算');
+  assert.equal(parseCommentReply('SKIP，不想回').skip, true);
+  assert.equal(parseCommentReply('不用了').skip, false);
 });

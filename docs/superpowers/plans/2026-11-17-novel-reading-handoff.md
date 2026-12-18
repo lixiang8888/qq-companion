@@ -24,7 +24,7 @@
 
 **后端**：apkstart 的 emulator + Android 14 Play 镜像，手工建的 AVD 叫 `qqreader`，headless。
 
-> **apkstart 是什么**：[ApkStart](https://github.com/RoutineMiku/apkstart)（MIT，作者 RoutineMiku）——Windows 上的安卓应用运行器：双击 APK 即装、每个应用一个窗口，自持 QEMU + Android 14 运行时。我们用的是**轻量便携版**（96 MiB，解压到 `D:\大烧货\apkstart\app`，运行时首次启动联网下到 `%APPDATA%\ApkStart\runtime`），**只改过它的 `settings.json`**（关 `autoStart/autoDeploy/prewarm`、清空 `device`），**没改它一行代码**；仓库里也不含它的任何代码或二进制。见 [THIRD_PARTY_NOTICES.md](../../../THIRD_PARTY_NOTICES.md)。
+> **apkstart 是什么**：[ApkStart](https://github.com/RoutineMiku/apkstart)（MIT，作者 RoutineMiku）——Windows 上的安卓应用运行器：双击 APK 即装、每个应用一个窗口，自持 QEMU + Android 14 运行时。我们用的是**轻量便携版**（96 MiB，解压到 `<阅读器脚本目录>\app`，运行时首次启动联网下到 `%APPDATA%\ApkStart\runtime`），**只改过它的 `settings.json`**（关 `autoStart/autoDeploy/prewarm`、清空 `device`），**没改它一行代码**；仓库里也不含它的任何代码或二进制。见 [THIRD_PARTY_NOTICES.md](../../../THIRD_PARTY_NOTICES.md)。
 
 | 项 | 值 |
 |---|---|
@@ -64,7 +64,7 @@ GET /getBookContent?url=<bookUrl>&index=N
 
 换源怎么做的（批量可复用）：书架长按书 → Book information → **Change Origin** → 放大镜（按源名过滤）→ 输入源名（「玄幻阁」/「顶点」）→ 点结果行。
 坑：源名在**搜索框里也有一份**，按文本匹配时要排除 `EditText`，否则点的是输入框。用「包含」匹配而不是「等于」，源名带后缀也能命中。
-脚本：`D:\大烧货\工作区\.tmp\switch-all-dd.ps1`（批量换 + 掉章自动回滚）、`switch-dd.ps1`（单本）。
+脚本：`<工作区>\.tmp\switch-all-dd.ps1`（批量换 + 掉章自动回滚）、`switch-dd.ps1`（单本）。
 **按源搜索的 HTTP 接口是坏的**（`GET/POST /searchBook` 都 500）：真正的搜索是 WebSocket `ws://host/searchBook`，要 `legado.token.<base64url(令牌)>` 子协议，令牌是 App 里「Web 与 MCP 访问令牌」，现在没配——所以别指望用搜索做「查别的源」，只能靠书架里的书。
 
 教训：**「0 章」不能直接判成坏源**，先刷新一次目录——那是一条网络失败，不是源坏了。
@@ -103,7 +103,7 @@ GET /getBookContent?url=<bookUrl>&index=N
 
 ## 五、运维：一个桌面脚本
 
-`C:\Users\19472\Desktop\启动全部.bat` → 调 `D:\大烧货\apkstart\启动阅读器.ps1`（7 步：DSH → **QQ + SnowLuma** → adb → 模拟器 → 拉起 Legado → 点开 Web 服务 → 体检）。都开着时会全部跳过，只体检。
+`%USERPROFILE%\Desktop\启动全部.bat` → 调 `<阅读器脚本目录>\启动阅读器.ps1`（7 步：DSH → **QQ + SnowLuma** → adb → 模拟器 → 拉起 Legado → 点开 Web 服务 → 体检）。都开着时会全部跳过，只体检。
 
 **QQ 是 2026-11-19 才加进去的**：原来它不在脚本里，得手动开——而 SnowLuma 只是网关，QQ 本体不在，它 hook 不到东西，表现是「三步都显示启动成功，但一条消息都收不到」。检测靠 `Get-Process QQ`，已开就跳过；没开就 `Start-Process C:\Program Files\Tencent\QQNT\QQ.exe`（等它自动登录）。顺序是 QQ → SnowLuma 更稳，但不是必须：实测 SnowLuma 先起 3 分钟、QQ 后起，它仍会等到 QQ 出现再 hook。
 
@@ -112,7 +112,7 @@ GET /getBookContent?url=<bookUrl>&index=N
 配置在 `<数据目录>/config.json`：
 
 ```json
-"novel": { "base": "http://127.0.0.1:1123", "launcher": "D:\大烧货\apkstart\启动阅读器.ps1", "cooldownMinutes": 30 }
+"novel": { "base": "http://127.0.0.1:1123", "launcher": "<阅读器脚本目录>\启动阅读器.ps1", "cooldownMinutes": 30 }
 ```
 
 `launcher` 留空 = 不自动拉（只记一条日志）。所以「她半夜想看书、模拟器没开」现在会自己开，
@@ -147,4 +147,4 @@ GET /getBookContent?url=<bookUrl>&index=N
 
 ## 八、压缩后的第一句话
 
-> 「继续读书那块」。我会先看 `D:\大烧货\工作区\qq-companion` 的 git 状态和 `%APPDATA%\ApkStart\runtime` 在不在，再决定是先换源还是先重启验证。
+> 「继续读书那块」。我会先看 `<仓库目录>` 的 git 状态和 `%APPDATA%\ApkStart\runtime` 在不在，再决定是先换源还是先重启验证。

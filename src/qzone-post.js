@@ -166,8 +166,9 @@ const KIND_HINT = {
 export function parsePostReply(text) {
   const raw = String(text ?? '').trim();
   if (!raw) return { skip: true, text: '', reason: '空回复' };
-  // 只认「整条就是 SKIP」，不认正文里顺带提一句——否则一句「今天不想 SKIP」会被误判。
-  if (/^SKIP[。.!！\s]*$/i.test(raw)) return { skip: true, text: '', reason: '她说没什么好发的' };
+  // 她真不想发时常常写成「SKIP。今天没什么…」：以 SKIP 开头（后面不接英文单词）就当弃权，
+  // 绝不把带解释的 SKIP 当正文发到公开空间；正文里顺带提到 SKIP 的仍不算。
+  if (/^SKIP(?![A-Za-z0-9_])/i.test(raw)) return { skip: true, text: '', reason: '她说没什么好发的' };
   const cleaned = raw.replace(/\s+/g, ' ').trim();
   if (cleaned.length < 4) return { skip: true, text: '', reason: '太短' };
   return { skip: false, text: cleaned, reason: '' };
@@ -194,7 +195,7 @@ export function composeCommentPrompt({ post = '', comment = '' } = {}) {
 export function parseCommentReply(text) {
   const raw = String(text ?? '').trim();
   if (!raw) return { skip: true, text: '' };
-  if (/^SKIP[。.!！\s]*$/i.test(raw)) return { skip: true, text: '' };
+  if (/^SKIP(?![A-Za-z0-9_])/i.test(raw)) return { skip: true, text: '' };
   const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
   return { skip: cleaned.length < 1, text: cleaned };
 }

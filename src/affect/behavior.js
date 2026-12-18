@@ -5,6 +5,8 @@
 // 不碰内容本身。
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+// 精力低于这条线就「说不动了」。旧值 0.35 要连着聊三四十轮才碰得到，真机几乎没触发过。
+export const TIRED_ENERGY = 0.55;
 
 /**
  * @param {object} st 已结算的四层状态
@@ -45,13 +47,13 @@ export function replyPlan(st, { baseDelayMs = 800, room = 0 } = {}) {
   // 体力（2026-11-28）：连着说太多会累——累了回得慢、只发一条。
   // 和心情是两件事：心情低是「不想说」，精力低是「说不动」。
   const energy = Number(st?.body?.energy ?? 0.7);
-  if (energy <= 0.35) {
+  if (energy <= TIRED_ENERGY) {
     delayMs = Math.min(15000, Math.round(delayMs * 1.3));
     maxParts = Math.max(1, maxParts - 1);
   }
   // 「他明确要一段长的」是他说的话，比心情更硬：允许破例，但仍然一句一条，不是一篇作文。
   if (room > 0) maxParts = Math.min(5, maxParts + room);
 
-  const reason = `心情${mood >= 0.7 ? '好' : mood >= 0.4 ? '平常' : '低'}${intensity >= 1 ? '·被戳到' : ''}${guard >= 0.4 ? '·戒备' : ''}${dominance <= 0.35 ? '·底气低' : dominance >= 0.7 ? '·底气足' : ''}${energy <= 0.35 ? '·精力低' : ''}${label ? `·${label}` : ''}`;
+  const reason = `心情${mood >= 0.7 ? '好' : mood >= 0.4 ? '平常' : '低'}${intensity >= 1 ? '·被戳到' : ''}${guard >= 0.4 ? '·戒备' : ''}${dominance <= 0.35 ? '·底气低' : dominance >= 0.7 ? '·底气足' : ''}${energy <= TIRED_ENERGY ? '·精力低' : ''}${label ? `·${label}` : ''}`;
   return { delayMs, maxParts, reason };
 }

@@ -236,13 +236,14 @@ window.__ModuleLoader__.load({
         if (el) el.scrollTop = el.scrollHeight;
       }, [messages, pending, notice]);
 
-      const send = async (raw) => {
+      // retry=true 是点「重发」：那句话的用户气泡已经在了，别再画一条。
+      const send = async (raw, { retry = false } = {}) => {
         const text = String(raw == null ? '' : raw).trim();
         if (!text || pending) return;
         setPending(true);
         setDraft('');
         setNotice('');
-        push({ role: 'user', texts: [text], at: Date.now() });
+        if (!retry) push({ role: 'user', texts: [text], at: Date.now() });
         let out = null;
         try {
           const res = await fetch(API + '/say', {
@@ -259,7 +260,8 @@ window.__ModuleLoader__.load({
           return;
         }
         if (!out.ok) {
-          push({ role: 'system', system: String(out.message || t('failed')) });
+          // 服务端说这一轮没跑成（模型/网关出错）也给重发入口，不能让她的一句话就这么没了。
+          push({ role: 'system', system: String(out.message || t('failed')), retry: text });
           return;
         }
         const parts = Array.isArray(out.parts) ? out.parts : [];
@@ -327,11 +329,11 @@ window.__ModuleLoader__.load({
             }, '×'),
           ),
           h('div', { ref: listRef, style: listStyle },
-            notice ? h(SystemRow, { text: notice, pending, t, onRetry: send }) : null,
+            notice ? h(SystemRow, { text: notice, pending, t, onRetry: (text) => send(text, { retry: true }) }) : null,
             canChat && messages.length === 0 && !notice
               ? h('div', { style: emptyStyle }, t('empty'))
               : null,
-            messages.map((m, i) => h(MessageRow, { key: i, m, pending, t, onRetry: send })),
+            messages.map((m, i) => h(MessageRow, { key: i, m, pending, t, onRetry: (text) => send(text, { retry: true }) })),
             pending ? h('div', { style: typingStyle }, t('typing')) : null,
           ),
           h('div', { style: composerStyle },

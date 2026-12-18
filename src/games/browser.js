@@ -8,6 +8,7 @@
 
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve, sep } from 'node:path';
@@ -44,6 +45,18 @@ const MIME = {
 };
 
 const sleepDefault = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 向系统要一个当前空闲的本地端口：游戏和 B 站可能同时各开一个浏览器，写死同一个 CDP 端口会互抢。 */
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = createTcpServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+}
 
 /**
  * 起一个只读静态服务，根目录之外一律 404。
@@ -155,7 +168,7 @@ export function createBrowser({
   spawnImpl = spawn,
   now = Date.now,
   sleep = sleepDefault,
-  port = 9300 + (process.pid % 80),
+  port = 0,                       // 0 = 每次启动向系统要一个空闲端口
   profileDir = '',
   headless = true,
   extraFlags = [],
@@ -170,11 +183,12 @@ export function createBrowser({
   let seq = 0;
   let closing = false;
   let server = null;
+  let cdpPort = Number(port) || 0;
   const pending = new Map();
   const alive = () => Boolean(child) && !child.killed;
 
   async function httpJson(path) {
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(2000) });
+    const res = await fetch(`http://127.0.0.1:${cdpPort}${path}`, { signal: AbortSignal.timeout(2000) });
     if (!res.ok) throw new Error(`CDP ${path} → HTTP ${res.status}`);
     return res.json();
   }
@@ -222,6 +236,7 @@ export function createBrowser({
 
   /** 起浏览器并连上它的第一张页面；match 给定时只认 URL 以它开头的 target。 */
   async function launch(url, { ready = '', match = '' } = {}) {
+    if (!cdpPort) cdpPort = await freePort();
     if (persistentProfile) {
       try { mkdirSync(persistentProfile, { recursive: true }); } catch { /* 已存在 */ }
       currentProfile = persistentProfile;
@@ -231,7 +246,7 @@ export function createBrowser({
     const exe = bin || findBrowser();
     if (!exe) throw new Error('找不到可用的浏览器（Edge/Chrome）');
     child = spawnImpl(exe, buildLaunchArgs({
-      port, profileDir: currentProfile, headless, extraFlags,
+      port: cdpPort, profileDir: currentProfile, headless, extraFlags,
       windowSize: `${viewport.width},${viewport.height}`, url,
     }), { stdio: 'ignore', windowsHide: true });
     child.on?.('exit', (code) => {
@@ -354,5 +369,5 @@ export function createBrowser({
     }
   }
 
-  return { open, openUrl, close, navigate, evaluate, screenshot, click, key, insertText, get port() { return port; } };
+  return { open, openUrl, close, navigate, evaluate, screenshot, click, key, insertText, get port() { return cdpPort; } };
 }

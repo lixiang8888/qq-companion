@@ -25,6 +25,28 @@ test('接着讲：不假装他说了话，只多一条她的', async () => {
   assert.equal(hist.filter((m) => m.role === 'user').length, 1, '他没说话，就不能多一条用户消息');
 });
 
+test('历史只留说出口的正文：空正文撤回刚才那条 assistant；有正文则替换', async () => {
+  const { complete } = fake({ reply: '[不回]' });
+  const s = createLocalSession({ complete, system: 'x' });
+  await s.prompt('p', '在吗');
+  assert.equal(s.snapshot().history.at(-1).role, 'assistant');
+  assert.equal(s.rewriteLastAssistant(''), true);
+  assert.equal(s.snapshot().history.filter((m) => m.role === 'assistant').length, 0, '[不回] 没发出去，不能留成她说过的话');
+  await s.prompt('p', '在吗');
+  s.rewriteLastAssistant('嗯');
+  assert.equal(s.snapshot().history.at(-1).text, '嗯');
+});
+
+test('会话历史落盘前脱敏：密钥不进 session.json，模型也看不到原文', async () => {
+  const { complete, calls } = fake({ reply: '好' });
+  let saved = null;
+  const s = createLocalSession({ complete, system: 'x', persist: (snap) => { saved = snap; } });
+  await s.prompt('p', '我的 key 是 sk-abcdefgh12345678 别告诉别人');
+  assert.doesNotMatch(saved.history[0].text, /sk-abcdefgh12345678/);
+  assert.match(saved.history[0].text, /密钥已隐藏/);
+  assert.doesNotMatch(JSON.stringify(calls[0].messages), /sk-abcdefgh12345678/);
+});
+
 test('压缩失败：留下原因，不丢历史（以前这里什么都没记）', async () => {
   const complete = async ({ system }) => {
     if (/压成一段摘要/.test(system || '')) throw new Error('boom: 400');

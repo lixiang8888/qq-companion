@@ -32,16 +32,22 @@ export function createOneBot({
     if (!ep.wsUrl) return '';
     // SnowLuma 的 HTTP 和 WS 可以是两个不同的 token，所以 WS 单独给一个字段，没填才回落到总 token。
     const token = ep.wsToken || ep.token;
-    if (!token) return ep.wsUrl;
-    const u = new URL(ep.wsUrl);
-    u.searchParams.set('access_token', token);
+    let u;
+    try { u = new URL(String(ep.wsUrl).trim()); } catch { return ''; }
+    if (u.protocol !== 'ws:' && u.protocol !== 'wss:') return '';
+    if (token) u.searchParams.set('access_token', token);
     return u.toString();
   }
 
   function connect() {
     const ep = endpoint();
     const url = wsUrlOf(ep);
-    if (!url) return setState('error', '没有配置 OneBot WebSocket 地址');
+    if (!url) {
+      // 地址写错（少了 ws://、有空格）不能把整个插件启动带崩：停在 error 状态，面板照常能打开改配置。
+      let bad = false;
+      try { if (ep.wsUrl) bad = !/^wss?:\/\//i.test(String(ep.wsUrl).trim()) || !new URL(String(ep.wsUrl).trim()); } catch { bad = true; }
+      return setState('error', bad ? 'OneBot WebSocket 地址不合法（要以 ws:// 或 wss:// 开头）' : '没有配置 OneBot WebSocket 地址');
+    }
     if (typeof WebSocketImpl !== 'function') return setState('error', '当前运行环境没有 WebSocket');
     closedByUs = false;
     setState('connecting', url.replace(/access_token=[^&]+/, 'access_token=***'));
@@ -203,4 +209,3 @@ export function sendShake(onebot, msg) {
     message: [{ type: 'shake' }],
   });
 }
-

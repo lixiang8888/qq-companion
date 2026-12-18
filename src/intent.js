@@ -127,7 +127,7 @@ export function dueLoops(state = {}, now = 0) {
  * 落盘只留最近 max 条；关掉的旧账留一点给面板和审计。
  * 超上限先丢最旧的「想说」——承诺是欠下的账，不按件数淘汰（11-28 那句「明天说」就这样丢过）。
  */
-export function addLoop(state = {}, loop, { max = INTENT_MAX } = {}) {
+export function addLoop(state = {}, loop, { max = INTENT_MAX, maxTells = 6 } = {}) {
   if (!loopIsValid(loop)) return state || createIntents();
   const loops = [...(state?.loops || [])];
   // 同一 kind + 同一出处还没销账 → 合并（刷新正文/权重，不再占一条）
@@ -148,11 +148,17 @@ export function addLoop(state = {}, loop, { max = INTENT_MAX } = {}) {
   } else {
     loops.push(loop);
   }
-  // 从头丢非承诺的旧账，直到不超上限；承诺一条都不丢，哪怕上限被它撑破一点。
-  let over = loops.filter((l) => isOpen(l, loop.createdAt)).length - max;
+  // 「想跟他说」产能远大于每日开口额度：最多留最近 maxTells 条，旧的直接让位；
+  // 否则读一天书堆几十条、全在过期里烂掉，注入时也永远只看得到最早那两条。
+  const openAll = loops.filter((l) => isOpen(l, loop.createdAt));
+  const tellTotal = openAll.filter((l) => l.kind === 'tell').length;
+  const dropTell = Math.max(0, tellTotal - Math.max(1, Number(maxTells) || 6));
+  let over = Math.max(0, openAll.length - dropTell - max);
+  let tellLeft = dropTell;
   const open = [];
   for (const l of loops) {
     if (!isOpen(l, loop.createdAt)) continue;
+    if (l.kind === 'tell' && tellLeft > 0) { tellLeft -= 1; continue; }
     if (over > 0 && l.kind !== 'promise') { over -= 1; continue; }
     open.push(l);
   }
@@ -342,9 +348,14 @@ export function shareGate({
   if (c.enabled !== true) return no('意图层没开');
   if (rhythm && rhythm.state && rhythm.state !== 'awake') return no(rhythm.state === 'asleep' ? '她这会儿在睡' : '她这会儿不在');
   if (Number(mood) < Number(p.moodFloor)) return no('心情太低，不想说');
+  // 「晚点再想」和每天想的上限也约束这条通道：不然每十分钟心跳都再调一次模型，她说的话不算数。
+  const day0 = dayKeyOf(now);
+  const thinks = state?.thinks?.day === day0 ? Number(state.thinks.n) || 0 : 0;
+  if (thinks >= Math.max(1, Number(p.maxThinksPerDay) || 12)) return no('今天想得够多了');
+  if (Number(state?.waitUntil) > Number(now)) return no('上次想过了，说晚点再想');
   const due = dueLoops({ loops }, now);
   if (!due.length) return no('手里没有要说的事');
-  const day = dayKeyOf(now);
+  const day = day0;
   const shareN = state?.share?.day === day ? Number(state.share.n) || 0 : 0;
   if (shareN >= Math.max(1, Number(c.sharePerDay) || 2)) return no('今天说过了');
   const total = state?.day === day ? Number(state.count) || 0 : 0;
@@ -448,6 +459,40 @@ export function detectDone(state = {}, { now = 0, novel = {}, game = {} } = {}) 
   return { state: next, done };
 }
 
+// 兑现内容里剥掉时间词、代词、口头动词，剩下的实词（如「那个结局」里的「结局」）才是能在她后来
+// 那句话里找到的东西。只剥通用虚词，不猜同义词。
+const CLAIM_FILLER = /回来|回头|明天|改天|下次|晚点|等会(?:儿)?|待会(?:儿)?|一会儿|给你|跟你|和你说|跟你说|那个|这个|一件|个|我|俺|你|的|了|吧|啊|呀|哈|嘛|再|又|就|会|要|一定|答应|说好|保证|说|讲|聊|告诉|带|发|教|做|去|来/g;
+
+/** 她后来真把那件事说出来了没有：承诺/自己答应的小事靠这句的实词命中来认。 */
+export function fulfilledBy(claim, herText) {
+  const her = norm(herText);
+  if (!her) return false;
+  if (mentions(herText, { text: claim })) return true;
+  const raw = norm(claim);
+  const keys = raw.split(CLAIM_FILLER).filter((x) => x.length >= 2);
+  const probes = keys.length ? keys : (raw.length >= 2 ? [raw.slice(-2)] : []);
+  return probes.some((k) => her.includes(k));
+}
+
+/**
+ * 她说话时顺手把兑现了的承诺、自己做掉的小事销账。
+ * 以前 markDone 只在 detectDone 里给「读书/游戏」的 do 用——承诺真做到了也永远挂着，
+ * 宽限期一过反被算成「没做到」， injected 到天长地久。
+ */
+export function detectPromiseDone(state = {}, herText = '', now = 0) {
+  let next = state;
+  const done = [];
+  for (const l of openLoops(state, now)) {
+    if (l.kind !== 'promise' && !(l.kind === 'do' && l.about === 'self')) continue;
+    // 做掉的小事（收拾桌子、翻两章）没有别的传感器，话里对上一段两字以上的实词就算认了。
+    const hit = fulfilledBy(l.text, herText) || (l.kind === 'do' && bestRun(herText, l.text) >= 2);
+    if (!hit) continue;
+    next = markDone(next, l.id, now);
+    done.push(l.id);
+  }
+  return { state: next, done };
+}
+
 /**
  * 跨天目标（M5a）：只从真进度里算，不调模型、不编。
  * 一天最多派生一个；已经在做一件事就不再派生。
@@ -459,11 +504,22 @@ export function deriveGoal(state = {}, { now = 0, novel = {}, game = {} } = {}) 
   const name = String(novel?.bookName || '');
   const total = Number(novel?.bookTotal) || 0;
   const at = Number(novel?.index) || 0;
-  if (name && total > 0 && at + 1 < total && total - (at + 1) <= 15) {
+  if (name && total > 0 && at + 1 < total) {
+    const left = total - (at + 1);
+    if (left <= 15) {
+      return makeLoop({
+        kind: 'do', about: 'novel', text: `把《${name}》剩下的 ${left} 章读完`,
+        source: `goal:novel:${novel.bookUrl || name}`, label: name, weight: 0.45, now,
+        dueAt: now, expiresAt: now + 7 * 86400e3, target: { finishAt: total },
+      });
+    }
+    // 长篇还在中段（真机读到 600/1000 章）：立一个今天读三章的小目标，按真进度销账。
+    // 以前中段永远不立目标，deriveGoal 在真机上一次都没触发过。
+    const step = Math.min(3, left);
     return makeLoop({
-      kind: 'do', about: 'novel', text: `把《${name}》剩下的 ${total - (at + 1)} 章读完`,
-      source: `goal:novel:${novel.bookUrl || name}`, label: name, weight: 0.45, now,
-      dueAt: now, expiresAt: now + 7 * 86400e3, target: { finishAt: total },
+      kind: 'do', about: 'novel', text: `今天再读 ${step} 章《${name}》`,
+      source: `goal:novel:${day}`, label: name, weight: 0.4, now,
+      dueAt: now, expiresAt: now + 86400e3, target: { finishAt: at + 1 + step },
     });
   }
   const cleared = (game?.library?.pvz?.cleared || []).map(Number);

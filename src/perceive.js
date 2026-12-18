@@ -104,7 +104,11 @@ export function perceive(state = {}) {
   // 她刚才在干的事到点了。
   const doing = clip(state.life?.doing, 40);
   const until = num(state.life?.until);
-  if (doing && until && until <= now) add('doing', `你刚才在${doing}，这会儿做完了`);
+  // 刚结束（六小时内）才算「刚才」；同一段只报一次，睡一觉醒来别把昨天的事说成刚做完。
+  if (doing && until && until <= now && now - until <= 6 * 3600e3 && until !== seen.doingUntil) {
+    seen.doingUntil = until;
+    add('doing', `你刚才在${doing}，这会儿做完了`);
+  }
 
   // 他刚发过一张图：同一张只说一次。
   const picAt = num(state.lastPictureAt);
