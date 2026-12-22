@@ -1295,7 +1295,7 @@ test('合并转发：里面的聊天记录她真的读得到', async () => {
     }
     return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) };
   };
-  const { ctx, host } = lifeSetup(['嗯'], 0, { fetchImpl, mergeWindowMs: 0 });
+  const { ctx, host, dataDir } = lifeSetup(['嗯'], 0, { fetchImpl, mergeWindowMs: 0 });
 
   await host.handleEvent({
     post_type: 'message', message_type: 'private', user_id: 42, time: 1000,
@@ -1306,8 +1306,20 @@ test('合并转发：里面的聊天记录她真的读得到', async () => {
   assert.match(asked[0], /RES_ID_1/);
   const sent = ctx.calls[0].messages.filter((m) => m.role === 'user').at(-1);
   const text = sent.content.map((c) => c.text || '').join('');
-  assert.match(text, /璃湘：我为什么要去健身/, '转发的正文要进她的上下文');
+  assert.match(text, /「璃湘」说：我为什么要去健身/, '转发的正文要进她的上下文');
   assert.match(text, /不是他说的/, '得说清这些话不是他说的');
+  // 转发的内容不是他的原话：记忆卡里不能存成「他说过」，也不能学成他定的规矩。
+  const mem = JSON.parse(readFileSync(join(dataDir, 'memory.json'), 'utf8'));
+  const rec = mem.records.find((r) => /转发了一段聊天记录/.test(r.text));
+  assert.ok(rec, '转发这件事要留一条记忆');
+  assert.equal(rec.source, 'seen');
+  assert.equal(rec.owner, false);
+  assert.match(rec.text, /「璃湘」说：我为什么要去健身/);
+  assert.match(rec.text, /不是他说的/);
+  if (existsSync(join(dataDir, 'semantics.json'))) {
+    const sem = JSON.parse(readFileSync(join(dataDir, 'semantics.json'), 'utf8'));
+    assert.ok(!(sem.records || []).some((r) => /健身房|你想想呗/.test(r.text)), '群友的话不能学成他的规矩');
+  }
 });
 
 // ---- 人格分层 ----
@@ -2483,7 +2495,7 @@ test('转发里套着转发：里层也读得到，图数也把里层算上', as
   const text = last.content.map((c) => c.text || '').join('');
   assert.match(text, /你看这个/);
   assert.match(text, /里面还转了一条记录/, '里层要展开，不能只剩 [转发]');
-  assert.match(text, /阿明：周末去爬山/, '里层的话她读得到');
+  assert.match(text, /「阿明」说：周末去爬山/, '里层的话她读得到');
   assert.match(text, /里面还转了一条记录/, '里层是展开的，不是又一个空信封');
   assert.deepEqual(asked.sort(), ['INNER', 'OUTER'], '里层也要真的去查');
   const idx = JSON.parse(readFileSync(join(dataDir, 'perception.json'), 'utf8'));
@@ -3917,4 +3929,33 @@ test('睡着的时候不记「被晾」：没人接是在睡觉，不是被晾',
   await host.tick();
   assert.notEqual(host.companion.snapshot().emotion.label, '被晾');
   assert.equal(host.proactive.state().leftOnRead, undefined);
+});
+
+test('转发 20 张图 + 带冒号的昵称：记忆里只留一句，不把「十香」拆成说话人', async () => {
+  const nodes = Array.from({ length: 20 }, (_, i) => ({
+    sender: { nickname: '吃货中的战斗机：十香' },
+    message: [{ type: 'image', data: { url: `https://example.com/${i}.jpg` } }],
+  }));
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/get_forward_msg')) {
+      return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { messages: nodes } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) };
+  };
+  const { host, ctx, say, dataDir } = talkSetup({ replies: ['嗯'], fetchImpl });
+  await host.handleEvent({
+    post_type: 'message', message_type: 'private', user_id: 42, time: Math.floor(Date.now() / 1000),
+    message: [{ type: 'forward', data: { id: 'FWD-20' } }],
+  });
+  const mem = JSON.parse(readFileSync(join(dataDir, 'memory.json'), 'utf8'));
+  const rec = mem.records.find((r) => /转发了一段聊天记录/.test(r.text));
+  assert.ok(rec);
+  assert.equal(rec.source, 'seen', '转发不是他的原话');
+  assert.equal(rec.owner, false);
+  assert.equal(rec.text, '他转发了一段聊天记录（不是他说的）：「吃货中的战斗机：十香」发了 20 张图');
+  assert.doesNotMatch(rec.text, /十香：\[图片\]/, '不能把昵称里的冒号当成说话人分隔符');
+  assert.doesNotMatch(rec.text, /\[图片\]/, '20 张图不重复占满 300 字记忆');
+  const prompt = JSON.stringify(ctx.calls[0]);
+  assert.match(prompt, /「吃货中的战斗机：十香」说：\[图片\]/, '给人的上下文里昵称整串在「」里');
+  assert.match(prompt, /截图里的昵称和头像同样是别人/, '截图里的昵称不能当成他');
 });

@@ -409,12 +409,20 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       // 正文只留「他发了一张图」，细节放 detail。以前只剥开头第一段，第二段描述就成了
       // 「他说的话」进记忆卡，下一轮她就把画面当他的原话接。
       const pics = [...raw.matchAll(IMAGE_NOTE)].map((m) => String(m[1] || '').trim()).filter(Boolean);
-      const text = pics.length
-        ? `他发了一张图${raw.replace(IMAGE_NOTE, ' ').replace(/\s+/g, ' ').trim()}`
-        : raw;
-      card = remember(card, text, { now: t, owner, direct: true, mood, heat: h, askedBy, detail: pics.join(' / ') });
+      const withoutPics = raw.replace(IMAGE_NOTE, ' ').trim();
+      // 合并转发不是他的原话：不能按「他说过」存，更不能把群友的话学成他定的规矩。
+      // 旧写法把整份转发原样记成他说的话（还说成「他发了一张图...」），昵称里有冒号时更会拆错说话人。
+      const forwarded = /他转发了一段聊天记录/.test(withoutPics);
+      const text = forwarded
+        ? forwardMemoryText(withoutPics, pics.length)
+        : (pics.length ? `他发了一张图${withoutPics.replace(/\s+/g, ' ').trim()}` : raw);
+      card = remember(card, text, {
+        now: t, owner: owner && !forwarded, direct: !forwarded, mood, heat: h,
+        source: forwarded ? 'seen' : 'said', askedBy: forwarded ? '' : askedBy,
+        detail: pics.join(' / '),
+      });
       // 从他的原话里抽长期规矩/偏好（只抽他自己说出口的，出处就是刚记下的这条）。
-      if (owner) {
+      if (owner && !forwarded) {
         const learned = learnSemantic(semanticStore.load(), text, { now: t, memoryId: card.records.at(-1)?.id ?? '' });
         semanticStore.save(learned.state);
         for (const rule of learned.added) {
@@ -427,6 +435,46 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     // 队列按消息携带（msg.perceptions）：并发看图时全局队列会让这一轮捡到下一轮的图。
     await drainPerceptions({ mood, heat: h, memoryId: card.records.at(-1)?.id ?? null, items: msg.perceptions || [] });
     return [block, semanticBlock, scene].filter(Boolean).join('\n');
+  }
+
+  /**
+   * 转发记录进记忆卡时压成一句：保留说话人（「」括起来，昵称里的冒号不会拆错）和不重复的正文；
+   * 全是图就只记谁发了几张图，画面本身在 detail / 图片记忆里。不能把整份 2000 字原样塞进
+   * 300 字上限的记忆卡——会被截成半句重复的「某某：[图片]」，既认错人又什么都没记住。
+   */
+  function forwardMemoryText(raw, picCount = 0) {
+    // 看图后追加在正文末尾的提示（看不到/只看了前几张）不属于转发正文，先摘掉。
+    raw = raw.replace(/（(?:他发了一张图|他发的表情叫「[^」]*」|这一共 \d+ 张图|这一轮一共 \d+ 张图|他转发的记录里一共 \d+ 张图)[^）]*）/g, ' ').trim();
+    const prefix = '他转发了一段聊天记录（不是他说的）';
+    const at = raw.indexOf('他转发了一段聊天记录');
+    if (at < 0) return raw.replace(/\s+/g, ' ').trim().slice(0, 280);
+    const before = raw.slice(0, at).replace(/\[转发\]/g, '').replace(/^[\s（(]+|[\s（()）]+$/g, '').trim();
+    const lead = before && before !== '他发了一张图' ? `${before.replace(/\s+/g, ' ').slice(0, 60)}；` : '';
+    let body = raw.slice(at);
+    const colon = body.search(/[：:]/);
+    if (colon >= 0) body = body.slice(colon + 1);
+    body = body.replace(/）\s*$/, '');
+    const lines = body.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const textLines = [];
+    const names = [];
+    let imgLines = 0;
+    for (const line of lines) {
+      const m = /^「(.+?)」说：(.*)$/.exec(line);
+      if (m && !names.includes(m[1])) names.push(m[1]);
+      const content = m ? m[2] : line;
+      if (/^\[图片\]$/.test(content)) { imgLines += 1; continue; }
+      textLines.push(line);
+    }
+    const imgs = Math.max(imgLines, Number(picCount) || 0);
+    if (!textLines.length) {
+      const who = names.slice(0, 3).map((n) => `「${n}」`).join('、') || '对方';
+      return imgs
+        ? `${lead}${prefix}：${who}发了 ${imgs} 张图`
+        : `${lead}${prefix}：${who}发了一段没有文字的内容`;
+    }
+    let preview = textLines.join(' / ').replace(/\s+/g, ' ').trim();
+    if (preview.length > 210) preview = `${preview.slice(0, 210)}…`;
+    return `${lead}${prefix}：${preview}${imgs ? `（另有 ${imgs} 张图）` : ''}`;
   }
 
   const pad2 = (n) => String(n).padStart(2, '0');
@@ -3286,7 +3334,9 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         segments: [...(msg.segments || []), ...pics],
         // 一共几张图：转发记录可能几十张，正文只列前几条，数量得单独数。
         forwardPicTotal: total,
-        text: `${msg.text}（他转发了一段聊天记录，下面这些话和图都不是他说的：\n${said}）`,
+        // 「」里才是完整昵称（QQ 昵称可能自带冒号，如「吃货中的战斗机：十香」）；
+        // 截图里的昵称/头像也只是图里的人，不能当成他。
+        text: `${msg.text}（他转发了一段聊天记录，下面这些话和图都不是他说的；「」里是说话人的完整昵称，昵称里的冒号也只是名字的一部分。截图里的昵称和头像同样是别人，别把他当成图里的人：\n${said}）`,
       };
     } catch (e) {
       log.warn?.(`查转发内容失败：${e.message}`);

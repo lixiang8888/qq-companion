@@ -250,7 +250,9 @@ export function forwardIds(nodes, { max = 3 } = {}) {
 export function renderForward(nodes, { maxNodes = 30, maxChars = 600, nested = null, quotes = null } = {}) {
   const lines = [];
   for (const n of (Array.isArray(nodes) ? nodes : []).slice(0, maxNodes)) {
-    const who = String(n?.sender?.card || n?.sender?.nickname || '某人');
+    // 昵称里可能自带冒号（QQ 允许「吃货中的战斗机：十香」这种整串昵称）。用「」把名字整个括起来，
+    // 再用「说：」隔开正文，免得模型把昵称里的冒号当成「谁：说了什么」的分隔，拆出个假说话人。
+    const who = String(n?.sender?.card || n?.sender?.nickname || '某人').replace(/[「」\r\n]/g, ' ').trim() || '某人';
     const body = (Array.isArray(n?.message) ? n.message : [])
       .map((s) => {
         // 转发里常见的「回复某条消息」：原文可能查得到，也可能早就没了。两者都要留痕迹。
@@ -265,7 +267,7 @@ export function renderForward(nodes, { maxNodes = 30, maxChars = 600, nested = n
       .join('')
       .replace(/\s+/g, ' ')
       .trim();
-    if (body) lines.push(`${who}：${body}`);
+    if (body) lines.push(`「${who}」说：${body}`);
   }
   const out = lines.join('\n');
   if (!out) return '';

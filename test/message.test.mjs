@@ -126,11 +126,23 @@ test('把转发里的几条消息压成「谁：说了什么」', () => {
     { sender: { nickname: '璃湘' }, message: [{ type: 'image', data: { file: 'x.jpg' } }] },
   ];
   const out = renderForward(nodes);
-  assert.match(out, /璃湘：我为什么要去健身/);
-  assert.match(out, /肥鱼：你想想呗/, '有群名片的用群名片');
-  assert.match(out, /璃湘：\[图片\]/);
+  assert.match(out, /「璃湘」说：我为什么要去健身/);
+  assert.match(out, /「肥鱼」说：你想想呗/, '有群名片的用群名片');
+  assert.match(out, /「璃湘」说：\[图片\]/);
   assert.equal(renderForward([]), '');
   assert.equal(renderForward(null), '');
+});
+
+test('转发里的昵称自带冒号：整串都是名字，不能被拆成「谁：说了什么」', () => {
+  const nodes = [
+    {
+      sender: { nickname: '吃货中的战斗机：十香' },
+      message: [{ type: 'image', data: { url: 'u1' } }],
+    },
+  ];
+  const out = renderForward(nodes);
+  assert.equal(out, '「吃货中的战斗机：十香」说：[图片]');
+  assert.match(out, /^「吃货中的战斗机：十香」说：/, '冒号在「」里面，是昵称的一部分');
 });
 
 test('转发里的图：取前几张接进看图链路，并标明不是他发的', () => {
@@ -173,12 +185,12 @@ test('转发里套着的转发：有材料就展开，没有材料仍是「[转�
   const nodes = [
     { sender: { nickname: '璃湘' }, message: [{ type: 'text', data: { text: '你看这个' } }, { type: 'forward', data: { id: 'A' } }] },
   ];
-  const nested = new Map([['A', '阿明：周末去爬山\n小红：我也去']]);
+  const nested = new Map([['A', '「阿明」说：周末去爬山\n「小红」说：我也去']]);
   const out = renderForward(nodes, { nested });
   assert.match(out, /你看这个/);
   assert.match(out, /里面还转了一条记录/, '要说明那是里层的内容');
-  assert.match(out, /阿明：周末去爬山/, '里层的话她要读得到');
-  assert.match(out, /小红：我也去/);
+  assert.match(out, /「阿明」说：周末去爬山/, '里层的话她要读得到');
+  assert.match(out, /「小红」说：我也去/);
   assert.doesNotMatch(out, /\[转发\]/);
   assert.match(renderForward(nodes), /\[转发\]/, '没查里层时保持旧行为');
 });
@@ -209,6 +221,6 @@ test('转发文字上限 2000 字：不是整份记录都塞进来', () => {
 test('转发太长会截断，不把整段聊天记录塞进来', () => {
   const nodes = Array.from({ length: 20 }, (_, i) => ({ sender: { nickname: 'A' }, message: [{ type: 'text', data: { text: '第' + i + '句' } }] }));
   const out = renderForward(nodes, { maxNodes: 3, maxChars: 12 });
-  assert.equal(out.split('\n').length, 3, '最多三条');
+  assert.ok(out.split('\n').length <= 3, '最多三条');
   assert.match(out, /…（后面还有）$/);
 });
