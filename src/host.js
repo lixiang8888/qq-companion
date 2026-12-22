@@ -28,7 +28,7 @@ import { sanitizeSecrets } from './memory/sanitize.js';
 import { search as memorySearch } from './memory/search.js';
 import { parsePerception } from './perception/slots.js';
 import { MAX_RECORDS, addRecord, createIndex, pruneCold, prunePixels, sha12, statsOf } from './perception/store.js';
-import { RECHECK_PROMPT, REOPEN_SCORE, canRecheck, candidates, noteRecheck, parsePick, perceptionLine, recentLine, recentShots } from './perception/recall.js';
+import { REOPEN_SCORE, canRecheck, candidates, isSmallTalk, noteRecheck, parsePick, perceptionLine, recentLine, recentShots, recheckPrompt } from './perception/recall.js';
 import { advance, applyPlan, clockOf, createLife, HOME, homeLine, LIFE_PROMPT, lifeLine, offLine, parsePlan } from './life.js';
 import { baselineOf, composePrompt, diff as diaryDiff, dueDay, hasDiary, readDiaries, snapshot as diarySnapshot, writeDiary } from './diary.js';
 import { addUsage, createBudget, fetchBalance, LOW_BALANCE_CNY, moneyBlock, usageOf } from './budget.js';
@@ -560,7 +560,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       // 转发记录里的图她只是「读」到过，不是他发给她的：以后聊到里面的具体内容（不一定带「图」字）
       // 也该把那张找回来（用户 2026-12-07 要求）。没提图时只认强命中——转发记录很长，
       // 随便一句话撞上的分很低，别把闲聊当成「在说那张图」。普通图仍要他真提到图。
-      const implicit = !explicit;
+      // 纯寒暄不翻旧图：一句「晚上好呀」和图注里的「晚上10:46」只是碰巧同一个词。
+      const implicit = !explicit && !isSmallTalk(q);
       const hits = explicit ? candidates(usable, text, { now: t }) : [];
       if (implicit) {
         hits.push(...candidates(usable.filter((r) => r.source === 'forward'), text, { now: t })
@@ -585,7 +586,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
           const credentials = typeof ctx.get === 'function' ? ctx.get('credentials') : undefined;
           const got = credentials?.resolve ? await credentials.resolve('DEEPSEEK_API_KEY').catch(() => null) : null;
           const key = typeof got === 'string' ? got : got?.value;
-          const seen = key ? await describeImage({ dataUrls: looked.map((x) => x.url), prompt: RECHECK_PROMPT, key, fetchImpl, timeoutMs: 20000 }) : { ok: false };
+          const seen = key ? await describeImage({ dataUrls: looked.map((x) => x.url), prompt: recheckPrompt(text), key, fetchImpl, timeoutMs: 20000 }) : { ok: false };
           if (seen.ok) {
             const u = usageOf(seen.usage);
             if (u) { try { budgetStore.save(addUsage(budgetStore.load(), u, t)); } catch { /* 记账失败不影响回话 */ } }

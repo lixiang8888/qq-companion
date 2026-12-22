@@ -2289,6 +2289,62 @@ test('普通聊天不翻旧图：没提图、只是碰巧同词', async () => {
   assert.doesNotMatch(systemOf(ctx.calls[0]), /你看到过的/, '一句「回来」不该把几天前的旧图翻出来');
 });
 
+test('转发的旧图：一句「晚上好呀」不能因为图注里有「晚上10:46」就被翻出来', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-fwdnight-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  seedPerception(dataDir, [percRec({
+    id: 'p_night', sha: 'night', source: 'forward',
+    title: '聊天记录截图：关于妹妹设局反受其害的讨论',
+    desc: '一张聊天界面截图，包含多条文字消息，中间显示时间「晚上10:46」',
+    slots: { who: ['D型大肥鱼', '青', '妹妹', '姐姐'] },
+  })]);
+  const sent = [];
+  const ctx = visionCtx();
+  let visionCalls = 0;
+  const base = perceptionFetch(sent, '{"pick":1}');
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('api.deepseek.com/chat/completions')) visionCalls += 1;
+    return base(url, init);
+  };
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  await host.handleEvent(say('晚上好呀'));
+
+  assert.equal(visionCalls, 0, '纯寒暄不该为一张旧截图去调视觉复核');
+  assert.doesNotMatch(systemOf(ctx.calls[0]), /你看到过的/, '旧图不该被翻出来');
+  assert.equal((ctx.calls[0].messages.at(-1).content || []).filter((c) => c.type === 'image').length, 0, '旧图不该被贴回来');
+});
+
+test('没提图时复核也要把他说的话给模型：不然模型不知道在核对什么', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'qqc-fwdrecheck-'));
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
+  seedPerception(dataDir, [percRec({
+    id: 'p_sis', sha: 'sis', source: 'forward',
+    title: '聊天记录截图：关于妹妹设局反受其害的讨论',
+    desc: '一张聊天界面截图，提到妹妹设局反受其害的事',
+    slots: { who: ['妹妹', '姐姐'] },
+  })]);
+  const sent = [];
+  const ctx = visionCtx();
+  const prompts = [];
+  const base = perceptionFetch(sent, '{"pick":0}');
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('api.deepseek.com/chat/completions')) {
+      const body = JSON.parse(init.body);
+      prompts.push((body.messages?.[0]?.content || []).find((c) => c.type === 'text')?.text || '');
+    }
+    return base(url, init);
+  };
+  const host = createHost(ctx, { dataDir, now: () => NOON, log: quiet, autoStart: false, sleep: async () => {}, mergeWindowMs: 0, fetchImpl });
+
+  await host.handleEvent(say('妹妹设局反受其害'));
+
+  assert.equal(prompts.length, 1, '走了复核');
+  assert.match(prompts[0], /他刚才说：「妹妹设局反受其害」/, '复核必须知道他在说什么');
+  assert.match(prompts[0], /碰巧出现同一个词/, '复核要能拒绝只是同字的候选');
+  assert.doesNotMatch(systemOf(ctx.calls[0]), /你看到过的/, '复核说都不是，就别提旧图');
+});
+
 test('需要的时候重新看一遍：他这轮没带图、命中了，就把那张图贴回去', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-reopen-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));

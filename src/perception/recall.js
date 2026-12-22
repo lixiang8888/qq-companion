@@ -32,8 +32,24 @@ export function candidates(records = [], query = '', { now = 0, limit = 5, minSc
   return hits.map((h) => ({ rec: records.find((r) => r.id === h.rec.id) || h.rec, score: h.score }));
 }
 
-/** 复核：一次把候选图交给模型，只许回一个数字。 */
-export const RECHECK_PROMPT = '这几张图里，哪一张是他说的那件事？只回一个数字，第几张就从 1 开始数；都不是就回 0。不要解释。';
+/**
+ * 复核：一次把候选图交给模型，只许回一个数字。
+ * 必须把他这句话一起给它——不然它不知道在核对什么，只会瞎选第 1 张。
+ */
+export function recheckPrompt(text = '') {
+  const q = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  return `他刚才说：「${q}」\n这几张图里，哪一张是他说的那件事？只回一个数字，第几张就从 1 开始数；都不是就回 0。`
+    + '\n注意：只是碰巧出现同一个词（时间、称呼、常用词）不算，图的内容要真的和这句话相关。不要解释。';
+}
+
+// 纯寒暄不翻旧图：一句「晚上好呀」只因图注里写着「晚上10:46」就被当成在说那张图。
+const SMALL_TALK = /^(?:(?:晚上好|早上好|上午好|中午好|下午好|早安|午安|晚安|你好|您好|哈喽|嗨|hello|hi|在吗|在不在|在干嘛|干嘛呢|想你了|我回来了|回来了|吃了吗|睡了吗|早|好)+[呀啊哇哦嘛呢啦哟~～!！。.，,?？\s]*)$/i;
+
+/** 整句都是招呼/寒暄（去掉语气词和标点后不剩别的内容）。 */
+export function isSmallTalk(text = '') {
+  const s = String(text || '').trim();
+  return Boolean(s) && SMALL_TALK.test(s);
+}
 
 /** 读它的结论：1..n 是选中的第几张，0 或读不懂都算「都没选中」。 */
 export function parsePick(text, n = 1) {

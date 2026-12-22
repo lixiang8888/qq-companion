@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  RECHECK_MAX_PER_HOUR, canRecheck, candidates, noteRecheck, parsePick, perceptionLine, recentLine, recentShots,
+  RECHECK_MAX_PER_HOUR, canRecheck, candidates, isSmallTalk, noteRecheck, parsePick, perceptionLine, recentLine, recentShots, recheckPrompt,
 } from '../src/perception/recall.js';
 
 const HOUR = 3600e3;
@@ -28,6 +28,23 @@ test('parsing 复核结果：数字、JSON、都不是', () => {
   assert.equal(parsePick('都不是', 3), 0);
   assert.equal(parsePick('{"pick":9}', 3), 0, '越界当没选中');
   assert.equal(parsePick('', 3), 0);
+});
+
+test('复核提示要把他说的话带上——不然模型不知道在核对什么', () => {
+  const p = recheckPrompt('妹妹后来怎么了');
+  assert.match(p, /妹妹后来怎么了/);
+  assert.match(p, /都不是就回 0/);
+  assert.match(p, /碰巧出现同一个词/, '只撞上同一个词（比如时间）不算，别硬选');
+  assert.match(recheckPrompt('x'.repeat(500)), /他刚才说：「x{200}」/, '太长只取前 200 字');
+});
+
+test('纯寒暄：晚上好呀 / 晚安 / 在吗 不翻旧图；带内容的问法照常', () => {
+  for (const s of ['晚上好呀', '晚上好', '早安', '晚安', '在吗', '在吗？', '你好呀～', '好呀']) {
+    assert.equal(isSmallTalk(s), true, s);
+  }
+  for (const s of ['妹妹后来怎么了', '那张图里说的是谁', '今晚吃什么', '晚上好，那个截图还在吗', '']) {
+    assert.equal(isSmallTalk(s), false, s);
+  }
 });
 
 test('限流：一小时最多 5 次', () => {
