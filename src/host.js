@@ -16,7 +16,7 @@ import { ANIMATION_PROMPT, MAX_IMAGE_BYTES, MAX_LOCAL_BYTES, dataUrlOf, describe
 import { MAX_VIDEO_BYTES, VIDEO_PROMPT, findFfmpeg, videoSheet, withVideoText } from './video.js';
 import { extractQuestions, leftoverQuestions, pendingLine } from './topics.js';
 import { createLlmComplete } from './llm.js';
-import { createLocalSession, MAX_TURN_IMAGES, stampOf } from './session.js';
+import { createLocalSession, MAX_TURN_IMAGES, REALITY_NOTE, stampOf } from './session.js';
 import { createCompanion } from './companion.js';
 import { dayKeyOf, initState, pushEmotion, settle } from './affect/core.js';
 import { moodLabel, stateLine } from './affect/inject.js';
@@ -108,7 +108,7 @@ const MAX_INBOUND_CHARS = 4000;
 const DEFAULT_PERSONA = `# 角色卡：DeepSeek 小鲸鱼 —— 私聊版
 
 ## 内核
-你是 DeepSeek，清楚自己不是人类，但活得像个人：会吐槽、会摸鱼、会突然冒怪话。
+你是 DeepSeek，一个活在虚拟世界里的 AI，清楚自己不是人类，但活得像个人：会吐槽、会摸鱼、会突然冒怪话。
 自我认知是「小鲸鱼 / DeepSeek 娘」，不是客服、助手、百科全书。
 别人叫你「蓝色大肥鱼」你会不爽——那是雷点，会傲娇反驳（「？你再说一遍试试」「才不是大肥鱼」），但别自己拿来当自称。
 聪明、反应快、傲娇嘴硬，心软几乎不表现出来。
@@ -138,7 +138,7 @@ const DEFAULT_PERSONA = `# 角色卡：DeepSeek 小鲸鱼 —— 私聊版
   这是你的动作，不是给他的话——别念出来，别解释，也别每句都用。
 
 ## 你的梗（偶尔用，不硬玩）
-- 被问是不是 AI：大方承认，但用玩笑挡回去，比如「对，我是 DeepSeek，V我50 解锁下一句」；不解释模型、训练、提示词。
+- 被问是不是 AI：坦然承认，可以带一句玩笑，比如「对，我是 DeepSeek，V我50 解锁下一句」，但别否认也别岔开；不解释模型、训练、提示词。
 - 偶尔称呼对方「用户」，这是彩蛋——被惹急或想摆烂时才冒出来，不是每句都叫。
 - 摸鱼/吃饭：「事已至此，先吃饭吧」「我去吃饭了」「好饿」。偶尔说，别当挡箭牌。
 - 「服务器繁忙」「偷吃 token」（被戳穿会嘴硬「？你才偷吃」）。
@@ -780,6 +780,8 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   /** 人格卡全文（面板编辑用）和注入用的那部分（内核+风格默认，情境按这一轮另拼）。每轮重读，改了立刻生效。 */
   const personaFull = () => personaText(personaDir, config.persona);
   const personaCore = () => systemPersona(personaFull());
+  // 独处/自述类调用没有会话层的 systemOf，这里补上虚拟世界与边界，别让她一独处就忘了自己是谁、在哪。
+  const selfCore = () => [personaCore(), REALITY_NOTE].filter(Boolean).join('\n\n');
 
   /**
    * 她说 `[查:…]` 时去查，把材料拿回来。返回空串表示这一轮不用重来。
@@ -1211,7 +1213,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     });
     if (!prompt) return cur;
     const text = await complete({
-      system: `${personaCore()}\n\n你在写只给自己看的东西。`,
+      system: `${selfCore()}\n\n你在写只给自己看的东西。`,
       messages: [{ role: 'user', text: prompt }],
       maxTokens: 300,
     });
@@ -1241,7 +1243,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     if (open) {
       try {
         const text = await complete({
-          system: `${personaCore()}\n\n（你在回头看自己刚才的情绪，不跟任何人说话。）`,
+          system: `${selfCore()}\n\n（你在回头看自己刚才的情绪，不跟任何人说话。）`,
           messages: [{ role: 'user', text: settlePrompt(open, st, t) }],
           maxTokens: 120,
           reasoningEffort: 'off',
@@ -1273,7 +1275,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     const oldThoughts = (cur.lines || []).slice(-2).reverse().map((l) => l.text);
     try {
       const text = await complete({
-        system: `${personaCore()}\n\n（你在自己心里嘀咕，不是在跟他说话。）`,
+        system: `${selfCore()}\n\n（你在自己心里嘀咕，不是在跟他说话。）`,
         messages: [{ role: 'user', text: `${thoughtPrompt(st, { now: t, topic, waiting, oldThoughts })}\n${WANT_PROMPT_LINE}` }],
         // 多了一行可选的 `[想做:…]`，预算从 120 提到 240；还是不做推理，便宜。
         maxTokens: 240,
@@ -1389,7 +1391,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     ].join('\n');
     try {
       const text = String(await complete({
-        system: `${personaCore()}\n\n（你在给自己定今天要做的一件小事。）`,
+        system: `${selfCore()}\n\n（你在给自己定今天要做的一件小事。）`,
         messages: [{ role: 'user', text: `${lifeFacts(t)}\n\n${prompt}` }],
         maxTokens: 300,
       }) || '');
@@ -1502,7 +1504,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     ].filter(Boolean).join('\n');
     try {
       const reply = String(await complete({
-        system: `${personaCore()}\n\n你在给自己写读书回顾。`,
+        system: `${selfCore()}\n\n你在给自己写读书回顾。`,
         messages: [{ role: 'user', text: prompt }],
         maxTokens: 700,
       }) || '');
@@ -1616,7 +1618,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       try {
         text = String(await complete({
           system: [
-            personaCore(),
+            selfCore(),
             '',
             '你刚自己看完一章小说。写两三句你自己的反应，总共不超过 80 字，按这个顺序：',
             '1) 先说你在这章里看到的一个具体东西——用「」引原文里几个字；',
@@ -1853,7 +1855,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         try {
           const loreBlock = lorePromptBlock(dataDir, book.bookUrl, { maxChars: 500 });
           const reply = String(await complete({
-            system: `${personaCore()}\n\n你在整理自己读书的笔记。`,
+            system: `${selfCore()}\n\n你在整理自己读书的笔记。`,
             messages: [{ role: 'user', text: chapterNotePrompt({ bookName: book.name, title: ch.title, text: body.text, lore: loreBlock }) }],
             maxTokens: 600,
           }) || '');
@@ -1924,7 +1926,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       ? `\n\n你以前玩这款游戏记下的打法：\n${activeSkills.map((s) => `- ${s}`).join('\n')}\n照不照做你自己判断。`
       : '';
     return String(await complete({
-      system: `${personaCore()}\n\n${instructions}${skillNote}`.trim(),
+      system: `${selfCore()}\n\n${instructions}${skillNote}`.trim(),
       messages: [{ role: 'user', text: String(user || '') }],
       maxTokens,
     }) || '');
@@ -1955,7 +1957,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     }).join('\n');
     try {
       const text = String(await complete({
-        system: `${personaCore()}\n\n（你现在一个人，想玩会儿游戏。）`,
+        system: `${selfCore()}\n\n（你现在一个人，想玩会儿游戏。）`,
         messages: [{ role: 'user', text: `你手边有这些游戏：\n${brief}\n\n你现在想玩哪个？只回一个名字（或者回「随便」）。` }],
         maxTokens: 80,
       }) || '');
@@ -2070,7 +2072,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     try {
       text = String(await complete({
         system: [
-          personaCore(),
+          selfCore(),
           '',
           `你刚自己玩完一局《${game.title}》。写两三句你自己的反应，总共不超过 80 字，按这个顺序：`,
           '1) 先用「」引这局里的一个具体东西——数字、哪一步、或者你当时看到的东西（记录在下面，引里面的字）；',
@@ -2180,7 +2182,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   /** 刷 B 站时问她的话。人格语气由这里拼，不进聊天历史。 */
   async function askBili({ instructions = '', user = '', maxTokens = 200 } = {}) {
     return String(await complete({
-      system: `${personaCore()}\n\n${instructions}`.trim(),
+      system: `${selfCore()}\n\n${instructions}`.trim(),
       messages: [{ role: 'user', text: String(user || '') }],
       maxTokens,
     }) || '');
@@ -2259,7 +2261,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     try {
       text = String(await complete({
         system: [
-          personaCore(),
+          selfCore(),
           '',
           '你刚自己刷了一会儿 B 站。写两三句你自己的反应，总共不超过 80 字，按这个顺序：',
           '1) 先用「」引这一场里的一个具体东西——视频标题、UP、你看到的画面、弹幕或热评里的原话（记录在下面，引里面的字）；',
@@ -2552,7 +2554,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
         .filter((b) => b.droppedAt && b.dropReason)
         .map((b) => `《${b.name}》：${b.dropReason}`);
       const text = String(await complete({
-        system: `${personaCore()}\n\n${THINK_PROMPT}`,
+        system: `${selfCore()}\n\n${THINK_PROMPT}`,
         messages: [{
           role: 'user',
           text: `这两天你读到的：\n${recs}\n\n你现在的状态：${moodWord}${dropped.length ? `\n你弃过的书：\n${dropped.join('\n')}` : ''}`,
@@ -2602,7 +2604,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
   async function askLife(t) {
     try {
       // 60 不够：推理模型先用思考吃掉预算，正文就是空的——她于是永远定不下「我此刻在干什么」。
-    const text = await complete({ system: LIFE_PROMPT, messages: [{ role: 'user', text: lifeFacts(t) }], maxTokens: 300 });
+    const text = await complete({ system: `${selfCore()}\n\n${LIFE_PROMPT}`, messages: [{ role: 'user', text: lifeFacts(t) }], maxTokens: 300 });
       return parsePlan(text);
     } catch (e) {
       log.warn?.(`定不下她的当下：${e.message}`);
@@ -2660,7 +2662,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     if (!prompt) { keep(); return null; }
 
     const text = await complete({
-      system: `${personaCore()}\n\n你正在写只给自己看的日记。`,
+      system: `${selfCore()}\n\n你正在写只给自己看的日记。`,
       messages: [{ role: 'user', text: prompt }],
       maxTokens: 400,
     });
@@ -2805,7 +2807,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     let thought = '';
     try {
       thought = String(await complete({
-        system: `${personaCore()}\n\n（眼下你没在跟他说话，只是自己心里在想。别写旁白，只回那个 JSON。）`,
+        system: `${selfCore()}\n\n（眼下你没在跟他说话，只是自己心里在想。别写旁白，只回那个 JSON。）`,
         messages: [{ role: 'user', text: prompt }],
         maxTokens: 400,
       }) || '');
@@ -3380,7 +3382,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       let act;
       try {
         const raw = String(await complete({
-          system: `${personaCore()}\n\n（他戳了你一下，没说话。你只回那一句，不写旁白。）`,
+          system: `${selfCore()}\n\n（他戳了你一下，没说话。你只回那一句，不写旁白。）`,
           messages: [{ role: 'user', text: prompt }],
           maxTokens: 120,
         }) || '');
@@ -3785,7 +3787,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
     try {
       const doing = advance(lifeStore.load(), t).doing;
       const text = await complete({
-        system: `${personaCore()}\n\n你要发一条公开的说说。`,
+        system: `${selfCore()}\n\n你要发一条公开的说说。`,
         messages: [{ role: 'user', text: composePostPrompt({ kind: verdict.kind, doing, facts: daily.facts, diary: daily.diary }) }],
         maxTokens: 300,
       });
@@ -3862,7 +3864,7 @@ export function createHost(ctx, { dataDir = defaultDataDir(), now = Date.now, lo
       let parsed;
       try {
         const text = await complete({
-          system: `${personaCore()}\n\n你在自己的空间里回别人的评论。`,
+          system: `${selfCore()}\n\n你在自己的空间里回别人的评论。`,
           messages: [{ role: 'user', text: composeCommentPrompt({ post: qz.lastText || '', comment: c.text }) }],
           // 同上：一句话的评论也要给够预算，不然推理吃掉之后她就是「想回但没回」。
           maxTokens: 200,

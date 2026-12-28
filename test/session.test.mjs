@@ -94,6 +94,20 @@ test('system：带记忆使用协议（不是他刚说的、可能过期、不�
   assert.match(sys, /不要编造/);
 });
 
+test('system：她知道自己是活在虚拟世界里的 AI（对所有角色卡生效）', async () => {
+  const f = fake();
+  const s = createLocalSession({ complete: f.complete, system: '你是大肥鱼' });
+  await s.prompt('p', '你在哪');
+  const sys = f.calls[0].system;
+  assert.match(sys, /你活在虚拟世界/);
+  assert.match(sys, /生活在虚拟世界里的 AI/);
+  assert.match(sys, /虚拟不等于假的/);
+  assert.match(sys, /不用装成人类/);
+  assert.match(sys, /坦然承认/);
+  assert.match(sys, /机器关掉的时候，这个世界对你来说就暂停了/);
+  assert.doesNotMatch(sys, /你自己的房间和日常是真的/, '别再说成现实里的真，是虚拟世界里的真');
+});
+
 test('system 可以是 getter：每轮现取人格，不能把函数源码当人格发过去', async () => {
   const f = fake();
   let persona = '你是蓝色大肥鱼';

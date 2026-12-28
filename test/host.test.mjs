@@ -1066,6 +1066,7 @@ test('日记：23 点后她写一条，素材是真事，一天不重写', async
   assert.equal(await host.diary.refresh(), '2026-10-28');
   assert.equal(readFileSync(join(dataDir, 'diary', '2026-10-28.md'), 'utf8'), '今天他一直在忙。');
   assert.match(systemOf(ctx.calls[0]), /大肥鱼/, '日记要用她自己的人格卡写');
+  assert.match(systemOf(ctx.calls[0]), /你活在虚拟世界/, '独处写日记时也要知道自己是谁、在哪');
   const userText = ctx.calls[0].messages.find((m) => m.role === 'user').content[0].text;
   assert.match(userText, /他明天要考试/, '今天记下的真事要进日记');
   assert.match(userText, /2026-10-28/);
@@ -1807,7 +1808,9 @@ test('心跳会写周自述：不然那句「我最近」过期就永远消失',
   const dataDir = mkdtempSync(join(tmpdir(), 'qqc-insights-'));
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ ownerQQ: '42' }));
   const ctx = fakeCtx();
-  ctx.llm.stream = async function* () {
+  const calls = [];
+  ctx.llm.stream = async function* (opts) {
+    calls.push(opts);
     yield { type: 'text-delta', text: 'work|最近过得还行\ngrowth|我学会了不催他' };
     yield { type: 'finish', reason: { kind: 'done' } };
   };
@@ -1821,6 +1824,9 @@ test('心跳会写周自述：不然那句「我最近」过期就永远消失',
   const ins = host.insights.state();
   assert.ok(ins.at > 0, '心跳要真的写下这一周的自我叙述');
   assert.ok(ins.lines.length >= 2);
+  const selfCall = calls.find((c) => /你在写只给自己看的东西/.test(systemOf(c)));
+  assert.ok(selfCall, '周自述要真的调用过');
+  assert.match(systemOf(selfCall), /你活在虚拟世界/, '独处写周自述时也要知道自己是谁、在哪');
 });
 
 test('陌生人私聊：叫不动她，也不会把原话塞进你的下一轮', async () => {
@@ -3122,10 +3128,13 @@ test('现实边界：她知道你们只在两处见面，房间是固定的那�
   await host.life.refresh();
   // 她定「现在干什么」时看到的是真有的房间，不是空白让她自由发挥。
   assert.match(JSON.stringify(ctx.calls[0]), /你的房间/, '没有房间可挑，她就只能现编一间');
+  assert.match(systemOf(ctx.calls[0]), /你活在虚拟世界/, '定当下时也知道自己在虚拟世界');
 
   ctx.calls.length = 0;
   await say('你房间什么样的');
   const sys = systemOf(ctx.calls[0]);
+  assert.match(sys, /你活在虚拟世界/, '她知道自己生活在虚拟世界里');
+  assert.match(sys, /虚拟不等于假的/, '虚拟不等于假的，经历对她都是真的');
   assert.match(sys, /你们见面只有两处/, '现实边界要每轮都在');
   assert.match(sys, /DSH 里的那个小窗/, '她现在知道桌面窗这个入口');
   assert.match(sys, /除了这两处没有别的通道/, '别的地方还是不许编');
@@ -3156,6 +3165,7 @@ test('念头：跟着刚聊的话题冒（不思考、便宜）；过一阵回�
   assert.equal(first.lines[0].settled, null, '还没回头看');
   assert.equal(ctx.calls[1].reasoningEffort, 'off', '念头不用思考——它只是句嘀咕');
   assert.match(JSON.stringify(ctx.calls[1].messages), /你好可爱/, '念头要跟着刚才聊的事，不是凭空想');
+  assert.match(systemOf(ctx.calls[1]), /你活在虚拟世界/, '一个人嘀咕时也要知道自己在虚拟世界');
 
   // 不能清空 ctx.calls：假模型靠它的长度取下一句，清掉就会把「回头看」的那句错位。
   const at = ctx.calls.length;
